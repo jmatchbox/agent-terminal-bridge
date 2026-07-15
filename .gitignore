@@ -1,8 +1,11 @@
 debug.log
-.vscode/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
 .agent-terminal/
 node_modules/
 dist/
 out/
 *.vsix
-
+.eslintcache

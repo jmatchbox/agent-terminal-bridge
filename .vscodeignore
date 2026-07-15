@@ -1,0 +1,12 @@
+.agents/**
+.codex/**
+.github/**
+.vscode/**
+src/**
+test/**
+docs/**
+agent-terminal-bridge-spec.md
+測試計畫.md
+package-lock.json
+tsconfig.json
+eslint.config.mjs

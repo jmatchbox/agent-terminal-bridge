@@ -1,0 +1,73 @@
+{
+  "name": "agent-terminal-bridge",
+  "displayName": "Agent Terminal Bridge",
+  "description": "A consent-based bridge between VS Code terminals and coding agents.",
+  "version": "0.0.1",
+  "private": true,
+  "publisher": "jmatchbox0406",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.128.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:agentTerminal.phase0.enableCapture",
+    "onCommand:agentTerminal.phase0.disableCapture",
+    "onCommand:agentTerminal.phase0.showRawOutput",
+    "onCommand:agentTerminal.phase0.showSanitizedOutput"
+  ],
+  "main": "./dist/src/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "agentTerminal.phase0.enableCapture",
+        "title": "Agent Terminal Bridge: Enable Capture for Active Terminal"
+      },
+      {
+        "command": "agentTerminal.phase0.disableCapture",
+        "title": "Agent Terminal Bridge: Disable Capture for Active Terminal"
+      },
+      {
+        "command": "agentTerminal.phase0.showRawOutput",
+        "title": "Agent Terminal Bridge: Show Raw Capture Output"
+      },
+      {
+        "command": "agentTerminal.phase0.showSanitizedOutput",
+        "title": "Agent Terminal Bridge: Show Sanitized Capture Output"
+      }
+    ],
+    "configuration": {
+      "title": "Agent Terminal Bridge",
+      "properties": {
+        "agentTerminal.phase0.shellIntegrationTimeoutMs": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 1000,
+          "description": "How long Phase 0 waits for terminal shell integration before reporting it unavailable."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run check",
+    "compile": "tsc -p tsconfig.json",
+    "watch": "tsc -w -p tsconfig.json",
+    "lint": "eslint src test",
+    "test": "npm run compile && node --test dist/test/ansi.test.js",
+    "check": "npm run compile && npm run lint && npm test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jmatchbox0406/agent-terminal-bridge.git"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.13.3",
+    "@types/vscode": "^1.125.0",
+    "eslint": "^10.7.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.64.0"
+  }
+}
