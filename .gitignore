@@ -1,0 +1,8 @@
+debug.log
+.vscode/
+.agent-terminal/
+node_modules/
+dist/
+out/
+*.vsix
+
