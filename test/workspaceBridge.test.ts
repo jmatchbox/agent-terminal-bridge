@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+
+import type {
+  OutputDocument,
+  OutputSnapshot,
+  SessionMetadata,
+  SessionsDocument,
+} from "../src/types";
+import { WorkspaceBridge } from "../src/workspaceBridge";
+
+describe("WorkspaceBridge", () => {
+  it("creates the bridge schema and publishes debounced output", async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const bridge = new WorkspaceBridge(root, 5);
+      await bridge.initialize();
+      await bridge.upsertSession(createSession("terminal-one"));
+      bridge.scheduleOutput(createOutput("terminal-one", ["first"]));
+      bridge.scheduleOutput(createOutput("terminal-one", ["first", "latest"]));
+      await bridge.flush();
+
+      const sessions = await readJson<SessionsDocument>(
+        path.join(root, ".agent-terminal", "sessions.json"),
+      );
+      const output = await readJson<OutputDocument>(
+        bridge.getOutputFilePath("terminal-one"),
+      );
+      assert.equal(sessions.version, 1);
+      assert.equal(sessions.sessions[0]?.terminalId, "terminal-one");
+      assert.deepEqual(output.lines, ["first", "latest"]);
+      assert.equal(output.sequence, 1);
+    });
+  });
+
+  it("increments output sequence for each actual publication", async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const bridge = new WorkspaceBridge(root, 0);
+      await bridge.initialize();
+      bridge.scheduleOutput(createOutput("terminal-one", ["one"]));
+      await bridge.flush();
+      bridge.scheduleOutput(createOutput("terminal-one", ["two"]));
+      await bridge.flush();
+      const output = await readJson<OutputDocument>(
+        bridge.getOutputFilePath("terminal-one"),
+      );
+      assert.equal(output.sequence, 2);
+      assert.deepEqual(output.lines, ["two"]);
+    });
+  });
+
+  it("removes output when capture is cleared", async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const bridge = new WorkspaceBridge(root, 0);
+      await bridge.initialize();
+      bridge.scheduleOutput(createOutput("terminal-one", ["one"]));
+      await bridge.flush();
+      await bridge.clearOutput("terminal-one");
+      await assert.rejects(stat(bridge.getOutputFilePath("terminal-one")));
+    });
+  });
+
+  it("marks previous sessions stale and removes old output on reload", async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const first = new WorkspaceBridge(root, 0);
+      await first.initialize();
+      await first.upsertSession(createSession("terminal-one"));
+      first.scheduleOutput(createOutput("terminal-one", ["one"]));
+      await first.flush();
+
+      const second = new WorkspaceBridge(root, 0);
+      await second.initialize();
+      const sessions = await readJson<SessionsDocument>(
+        path.join(root, ".agent-terminal", "sessions.json"),
+      );
+      assert.equal(sessions.sessions[0]?.state, "stale");
+      assert.equal(sessions.sessions[0]?.captureEnabled, false);
+      await assert.rejects(stat(second.getOutputFilePath("terminal-one")));
+    });
+  });
+
+  it("detects the bridge gitignore entry", async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const bridge = new WorkspaceBridge(root, 0);
+      await bridge.initialize();
+      assert.equal(await bridge.isIgnoredByGit(), false);
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(path.join(root, ".gitignore"), ".agent-terminal/\n", "utf8");
+      assert.equal(await bridge.isIgnoredByGit(), true);
+    });
+  });
+
+  it("reports a debounced output write failure", async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const reportedErrors: unknown[] = [];
+      const bridge = new WorkspaceBridge(root, 0, (error) => {
+        reportedErrors.push(error);
+      });
+      await bridge.initialize();
+      const outputDirectory = path.join(root, ".agent-terminal", "output");
+      await rm(outputDirectory, { recursive: true });
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(outputDirectory, "blocked", "utf8");
+
+      const sessionError = await new Promise<unknown>((resolve) => {
+        bridge.scheduleOutput(createOutput("terminal-one", ["one"]), resolve);
+      });
+
+      assert.match(String(sessionError), /ENOENT|ENOTDIR|EEXIST/u);
+      assert.equal(reportedErrors.length, 1);
+      await assert.rejects(stat(bridge.getOutputFilePath("terminal-one")));
+    });
+  });
+});
+
+async function withTemporaryWorkspace(
+  action: (root: string) => Promise<void>,
+): Promise<void> {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-terminal-bridge-"));
+  try {
+    await action(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function readJson<T>(filePath: string): Promise<T> {
+  return JSON.parse(await readFile(filePath, "utf8")) as T;
+}
+
+function createSession(terminalId: string): SessionMetadata {
+  return {
+    terminalId,
+    name: "test",
+    terminalTitle: "PowerShell",
+    captureEnabled: true,
+    state: "armed" as const,
+    createdAt: "2026-07-15T00:00:00.000Z",
+    lastOutputAt: null,
+  };
+}
+
+function createOutput(
+  terminalId: string,
+  lines: readonly string[],
+): OutputSnapshot {
+  return {
+    terminalId,
+    capturedAt: "2026-07-15T00:00:01.000Z",
+    lines,
+    truncated: false,
+  };
+}

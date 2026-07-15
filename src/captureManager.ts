@@ -1,26 +1,35 @@
 import * as vscode from "vscode";
 
-import { stripAnsi } from "./ansi";
-
-type CaptureState = "waiting" | "armed" | "capturing" | "unavailable";
+import { StreamingAnsiSanitizer } from "./ansi";
+import { StreamingLineParser } from "./lineParser";
+import { LineRingBuffer } from "./ringBuffer";
+import { TerminalRegistry, type TerminalIdentity } from "./terminalRegistry";
+import type { CaptureState, OutputSnapshot } from "./types";
+import { WorkspaceBridge } from "./workspaceBridge";
 
 interface CaptureSession {
-  readonly terminal: vscode.Terminal;
+  readonly identity: TerminalIdentity;
+  readonly buffer: LineRingBuffer;
+  readonly lineParser: StreamingLineParser;
+  readonly ansiSanitizer: StreamingAnsiSanitizer;
   activeReaders: number;
   state: CaptureState;
   timeout: NodeJS.Timeout | undefined;
+  lastOutputAt: string | null;
 }
 
 interface ChunkRecord {
   readonly chunk: string;
   readonly command: string;
   readonly terminal: string;
+  readonly terminalId: string;
   readonly timestamp: string;
 }
 
 export class CaptureManager implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly sessions = new Map<vscode.Terminal, CaptureSession>();
+  private readonly registry = new TerminalRegistry();
   private readonly statusBar = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Left,
     100,
@@ -29,9 +38,12 @@ export class CaptureManager implements vscode.Disposable {
   public constructor(
     private readonly rawOutput: vscode.OutputChannel,
     private readonly sanitizedOutput: vscode.OutputChannel,
+    private readonly bridge: WorkspaceBridge | undefined,
+    private readonly bridgeReady: Promise<void>,
+    private readonly bridgeUnavailableReason: string | undefined,
   ) {
-    this.statusBar.command = "agentTerminal.phase0.enableCapture";
-    this.statusBar.name = "Agent Terminal Bridge Phase 0";
+    this.statusBar.command = "agentTerminal.enableCapture";
+    this.statusBar.name = "Agent Terminal Bridge";
     this.disposables.push(
       this.statusBar,
       vscode.window.onDidStartTerminalShellExecution((event) => {
@@ -47,7 +59,7 @@ export class CaptureManager implements vscode.Disposable {
         this.updateStatusBar();
       }),
       vscode.window.onDidCloseTerminal((terminal) => {
-        this.disable(terminal, false);
+        this.handleTerminalClose(terminal);
       }),
     );
     this.updateStatusBar();
@@ -58,6 +70,7 @@ export class CaptureManager implements vscode.Disposable {
       this.clearTimeout(session);
     }
     this.sessions.clear();
+    void this.bridge?.flush().catch((error: unknown) => this.logBridgeError(error));
     vscode.Disposable.from(...this.disposables).dispose();
   }
 
@@ -69,7 +82,9 @@ export class CaptureManager implements vscode.Disposable {
       );
       return;
     }
-
+    if (!(await this.ensureBridgeReady())) {
+      return;
+    }
     if (this.sessions.has(terminal)) {
       await vscode.window.showInformationMessage(
         `Capture is already enabled for terminal "${terminal.name}".`,
@@ -77,13 +92,22 @@ export class CaptureManager implements vscode.Disposable {
       return;
     }
 
+    const maxLines = vscode.workspace
+      .getConfiguration("agentTerminal.capture")
+      .get<number>("maxLines", 2000);
+    const identity = this.registry.create(terminal);
     const session: CaptureSession = {
-      terminal,
+      identity,
+      buffer: new LineRingBuffer(maxLines),
+      lineParser: new StreamingLineParser(),
+      ansiSanitizer: new StreamingAnsiSanitizer(),
       activeReaders: 0,
       state: terminal.shellIntegration === undefined ? "waiting" : "armed",
       timeout: undefined,
+      lastOutputAt: null,
     };
     this.sessions.set(terminal, session);
+    await this.syncSession(session);
 
     if (session.state === "waiting") {
       this.startShellIntegrationTimeout(session);
@@ -104,8 +128,78 @@ export class CaptureManager implements vscode.Disposable {
       );
       return;
     }
+    await this.disable(terminal, true);
+  }
 
-    this.disable(terminal, true);
+  public async renameActiveSession(): Promise<void> {
+    const terminal = vscode.window.activeTerminal;
+    const session = terminal === undefined ? undefined : this.sessions.get(terminal);
+    if (terminal === undefined || session === undefined) {
+      await vscode.window.showWarningMessage(
+        "Enable capture for the active terminal before renaming its session.",
+      );
+      return;
+    }
+    const name = await vscode.window.showInputBox({
+      title: "Rename Agent Terminal Bridge session",
+      prompt: "This changes the user-readable name, not the terminal ID or output filename.",
+      value: session.identity.name,
+      validateInput: (value) =>
+        value.trim().length === 0 ? "Session name cannot be empty." : undefined,
+    });
+    if (name === undefined) {
+      return;
+    }
+    this.registry.rename(terminal, name);
+    await this.syncSession(session);
+    this.updateStatusBar();
+  }
+
+  public async clearActiveOutput(): Promise<void> {
+    const terminal = vscode.window.activeTerminal;
+    const session = terminal === undefined ? undefined : this.sessions.get(terminal);
+    if (session === undefined || this.bridge === undefined) {
+      await vscode.window.showWarningMessage(
+        "Enable capture for the active terminal before clearing its output.",
+      );
+      return;
+    }
+    session.buffer.clear();
+    session.lineParser.clear();
+    session.ansiSanitizer.reset();
+    session.lastOutputAt = null;
+    await this.bridge.clearOutput(session.identity.terminalId);
+    await this.syncSession(session);
+    await vscode.window.showInformationMessage(
+      `Captured output cleared for session "${session.identity.name}".`,
+    );
+  }
+
+  public async openBridgeDirectory(): Promise<void> {
+    if (!(await this.ensureBridgeReady()) || this.bridge === undefined) {
+      return;
+    }
+    await vscode.env.openExternal(vscode.Uri.file(this.bridge.directoryPath));
+  }
+
+  private async ensureBridgeReady(): Promise<boolean> {
+    if (this.bridge === undefined) {
+      await vscode.window.showErrorMessage(
+        this.bridgeUnavailableReason ??
+          "Agent Terminal Bridge requires an open local workspace folder.",
+      );
+      return false;
+    }
+    try {
+      await this.bridgeReady;
+      return true;
+    } catch (error: unknown) {
+      this.logBridgeError(error);
+      await vscode.window.showErrorMessage(
+        `Agent Terminal Bridge could not initialize its workspace data: ${errorMessage(error)}`,
+      );
+      return false;
+    }
   }
 
   private clearTimeout(session: CaptureSession): void {
@@ -115,22 +209,41 @@ export class CaptureManager implements vscode.Disposable {
     }
   }
 
-  private disable(terminal: vscode.Terminal, notify: boolean): void {
+  private async disable(terminal: vscode.Terminal, notify: boolean): Promise<void> {
     const session = this.sessions.get(terminal);
     if (session === undefined) {
       return;
     }
-
     this.clearTimeout(session);
     this.sessions.delete(terminal);
-    this.appendLifecycleRecord("capture-disabled", terminal);
+    session.state = "disabled";
+    this.appendLifecycleRecord("capture-disabled", session);
+    if (this.bridge !== undefined) {
+      await this.bridge.removeOutput(session.identity.terminalId);
+      await this.syncSession(session);
+    }
     this.updateStatusBar();
-
     if (notify) {
-      void vscode.window.showInformationMessage(
+      await vscode.window.showInformationMessage(
         `Capture disabled for terminal "${terminal.name}".`,
       );
     }
+  }
+
+  private handleTerminalClose(terminal: vscode.Terminal): void {
+    const session = this.sessions.get(terminal);
+    const identity = this.registry.remove(terminal);
+    if (session !== undefined) {
+      this.clearTimeout(session);
+      this.sessions.delete(terminal);
+      this.appendLifecycleRecord("terminal-closed", session);
+    }
+    if (identity !== undefined && this.bridge !== undefined) {
+      void this.bridge
+        .removeSession(identity.terminalId)
+        .catch((error: unknown) => this.logBridgeError(error));
+    }
+    this.updateStatusBar();
   }
 
   private handleExecutionStart(
@@ -140,15 +253,14 @@ export class CaptureManager implements vscode.Disposable {
     if (session === undefined) {
       return;
     }
-
     this.clearTimeout(session);
     session.state = "capturing";
     session.activeReaders += 1;
+    void this.syncSession(session);
     this.updateStatusBar();
 
     const command = event.execution.commandLine.value;
-    this.appendLifecycleRecord("execution-start", event.terminal, command);
-
+    this.appendLifecycleRecord("execution-start", session, command);
     let stream: AsyncIterable<string>;
     try {
       stream = event.execution.read();
@@ -156,19 +268,18 @@ export class CaptureManager implements vscode.Disposable {
       this.handleReaderFailure(session, error);
       return;
     }
-
     void this.consumeExecution(session, command, stream);
   }
 
   private handleExecutionEnd(event: vscode.TerminalShellExecutionEndEvent): void {
-    if (!this.sessions.has(event.terminal)) {
+    const session = this.sessions.get(event.terminal);
+    if (session === undefined) {
       return;
     }
-
     const exitCode = event.exitCode === undefined ? "unknown" : String(event.exitCode);
     this.appendLifecycleRecord(
       "execution-end",
-      event.terminal,
+      session,
       `${event.execution.commandLine.value} (exitCode=${exitCode})`,
     );
   }
@@ -178,14 +289,16 @@ export class CaptureManager implements vscode.Disposable {
     if (session === undefined || terminal.shellIntegration === undefined) {
       return;
     }
-
     this.clearTimeout(session);
     if (session.activeReaders === 0) {
       session.state = "armed";
     }
-    this.appendLifecycleRecord("shell-integration-ready", terminal);
+    this.appendLifecycleRecord("shell-integration-ready", session);
+    void this.syncSession(session);
     this.updateStatusBar();
-    void this.showArmedWarning(terminal);
+    if (session.state === "armed") {
+      void this.showArmedWarning(terminal);
+    }
   }
 
   private async consumeExecution(
@@ -195,38 +308,94 @@ export class CaptureManager implements vscode.Disposable {
   ): Promise<void> {
     try {
       for await (const chunk of stream) {
-        if (this.sessions.get(session.terminal) !== session) {
+        if (this.sessions.get(session.identity.terminal) !== session) {
           break;
         }
-
+        const timestamp = new Date().toISOString();
         const baseRecord = {
           command,
-          terminal: session.terminal.name,
-          timestamp: new Date().toISOString(),
+          terminal: session.identity.terminal.name,
+          terminalId: session.identity.terminalId,
+          timestamp,
         };
         this.appendChunk(this.rawOutput, { ...baseRecord, chunk });
-        this.appendChunk(this.sanitizedOutput, {
-          ...baseRecord,
-          chunk: stripAnsi(chunk),
-        });
+        const sanitized = this.shouldStripAnsi()
+          ? session.ansiSanitizer.push(chunk)
+          : chunk;
+        this.appendChunk(this.sanitizedOutput, { ...baseRecord, chunk: sanitized });
+        if (sanitized.length > 0) {
+          const parsed = session.lineParser.push(sanitized);
+          session.buffer.append(parsed.lines);
+          session.lastOutputAt = timestamp;
+          this.publishOutput(session, timestamp);
+          void this.syncSession(session);
+        }
       }
     } catch (error: unknown) {
-      if (this.sessions.get(session.terminal) === session) {
-        this.logError("execution-read-failed", session.terminal, error);
+      if (this.sessions.get(session.identity.terminal) === session) {
+        this.logError("execution-read-failed", session, error);
       }
     } finally {
+      session.ansiSanitizer.finish();
+      session.lineParser.finish();
       session.activeReaders = Math.max(0, session.activeReaders - 1);
-      if (this.sessions.get(session.terminal) === session) {
-        session.state = session.activeReaders === 0 ? "armed" : "capturing";
+      if (this.sessions.get(session.identity.terminal) === session) {
+        if (session.state !== "error") {
+          session.state = session.activeReaders === 0 ? "armed" : "capturing";
+        }
+        void this.syncSession(session);
         this.updateStatusBar();
       }
     }
   }
 
+  private publishOutput(session: CaptureSession, capturedAt: string): void {
+    if (this.bridge === undefined) {
+      return;
+    }
+    const buffer = session.buffer.snapshot();
+    const lines = [...buffer.lines];
+    if (session.lineParser.partialLine.length > 0) {
+      lines.push(session.lineParser.partialLine);
+    }
+    const maxLines = vscode.workspace
+      .getConfiguration("agentTerminal.capture")
+      .get<number>("maxLines", 2000);
+    const overflow = Math.max(0, lines.length - maxLines);
+    const snapshot: OutputSnapshot = {
+      terminalId: session.identity.terminalId,
+      capturedAt,
+      lines: overflow > 0 ? lines.slice(overflow) : lines,
+      truncated:
+        buffer.truncated || session.lineParser.hasTruncatedLine || overflow > 0,
+    };
+    this.bridge.scheduleOutput(snapshot, (error: unknown) => {
+      this.handleOutputWriteFailure(session, error);
+    });
+  }
+
+  private handleOutputWriteFailure(
+    session: CaptureSession,
+    error: unknown,
+  ): void {
+    if (this.sessions.get(session.identity.terminal) !== session) {
+      return;
+    }
+    session.state = "error";
+    this.logError("output-write-failed", session, error);
+    void this.syncSession(session);
+    this.updateStatusBar();
+    void vscode.window.showErrorMessage(
+      `Agent Terminal Bridge could not publish output for session ` +
+        `"${session.identity.name}": ${errorMessage(error)}`,
+    );
+  }
+
   private handleReaderFailure(session: CaptureSession, error: unknown): void {
     session.activeReaders = Math.max(0, session.activeReaders - 1);
     session.state = session.activeReaders === 0 ? "armed" : "capturing";
-    this.logError("execution-read-start-failed", session.terminal, error);
+    this.logError("execution-read-start-failed", session, error);
+    void this.syncSession(session);
     this.updateStatusBar();
   }
 
@@ -236,50 +405,78 @@ export class CaptureManager implements vscode.Disposable {
 
   private appendLifecycleRecord(
     event: string,
-    terminal: vscode.Terminal,
+    session: CaptureSession,
     detail?: string,
   ): void {
     const record = JSON.stringify({
       detail,
       event,
-      terminal: terminal.name,
+      terminal: session.identity.terminal.name,
+      terminalId: session.identity.terminalId,
       timestamp: new Date().toISOString(),
     });
     this.rawOutput.appendLine(record);
     this.sanitizedOutput.appendLine(record);
   }
 
-  private logError(
-    event: string,
-    terminal: vscode.Terminal,
-    error: unknown,
-  ): void {
-    const message = error instanceof Error ? error.message : String(error);
-    this.appendLifecycleRecord(event, terminal, message);
+  private logError(event: string, session: CaptureSession, error: unknown): void {
+    this.appendLifecycleRecord(event, session, errorMessage(error));
+  }
+
+  private logBridgeError(error: unknown): void {
+    this.sanitizedOutput.appendLine(
+      JSON.stringify({
+        event: "workspace-bridge-error",
+        message: errorMessage(error),
+        timestamp: new Date().toISOString(),
+      }),
+    );
+  }
+
+  private syncSession(session: CaptureSession): Promise<void> {
+    if (this.bridge === undefined) {
+      return Promise.resolve();
+    }
+    const metadata = this.registry.toMetadata(
+      session.identity,
+      session.state,
+      session.state !== "disabled",
+      session.lastOutputAt,
+    );
+    return this.bridge.upsertSession(metadata).catch((error: unknown) => {
+      session.state = "error";
+      this.logBridgeError(error);
+      this.updateStatusBar();
+    });
   }
 
   private startShellIntegrationTimeout(session: CaptureSession): void {
     const configuredTimeout = vscode.workspace
-      .getConfiguration("agentTerminal.phase0")
+      .getConfiguration("agentTerminal.capture")
       .get<number>("shellIntegrationTimeoutMs", 5000);
-
     session.timeout = setTimeout(() => {
       session.timeout = undefined;
       if (
-        this.sessions.get(session.terminal) !== session ||
-        session.terminal.shellIntegration !== undefined
+        this.sessions.get(session.identity.terminal) !== session ||
+        session.identity.terminal.shellIntegration !== undefined
       ) {
         return;
       }
-
       session.state = "unavailable";
-      this.appendLifecycleRecord("shell-integration-unavailable", session.terminal);
+      this.appendLifecycleRecord("shell-integration-unavailable", session);
+      void this.syncSession(session);
       this.updateStatusBar();
       void vscode.window.showWarningMessage(
-        `Shell integration is unavailable in terminal "${session.terminal.name}". ` +
+        `Shell integration is unavailable in terminal "${session.identity.terminal.name}". ` +
           "No terminal output is being captured.",
       );
     }, configuredTimeout);
+  }
+
+  private shouldStripAnsi(): boolean {
+    return vscode.workspace
+      .getConfiguration("agentTerminal.capture")
+      .get<boolean>("stripAnsi", true);
   }
 
   private async showArmedWarning(terminal: vscode.Terminal): Promise<void> {
@@ -294,34 +491,38 @@ export class CaptureManager implements vscode.Disposable {
     const terminal = vscode.window.activeTerminal;
     if (terminal === undefined) {
       this.statusBar.text = "$(terminal) ATB: No terminal";
-      this.statusBar.tooltip = "Open a terminal before enabling Phase 0 capture.";
-      this.statusBar.command = "agentTerminal.phase0.enableCapture";
+      this.statusBar.tooltip = "Open a terminal before enabling capture.";
+      this.statusBar.command = "agentTerminal.enableCapture";
       this.statusBar.show();
       return;
     }
-
     const session = this.sessions.get(terminal);
     if (session === undefined) {
       this.statusBar.text = "$(circle-slash) ATB: Off";
       this.statusBar.tooltip = `Capture is disabled for "${terminal.name}".`;
-      this.statusBar.command = "agentTerminal.phase0.enableCapture";
+      this.statusBar.command = "agentTerminal.enableCapture";
       this.statusBar.show();
       return;
     }
-
     const presentation: Record<CaptureState, { icon: string; label: string }> = {
       armed: { icon: "$(radio-tower)", label: "Armed" },
       capturing: { icon: "$(record)", label: "Capturing" },
+      disabled: { icon: "$(circle-slash)", label: "Off" },
+      error: { icon: "$(error)", label: "Error" },
+      stale: { icon: "$(debug-disconnect)", label: "Stale" },
       unavailable: { icon: "$(warning)", label: "Unavailable" },
       waiting: { icon: "$(sync~spin)", label: "Waiting" },
     };
     const current = presentation[session.state];
     this.statusBar.text = `${current.icon} ATB: ${current.label}`;
     this.statusBar.tooltip =
-      session.state === "unavailable"
-        ? `Shell integration is unavailable in "${terminal.name}"; no output is captured.`
-        : `Phase 0 capture state for "${terminal.name}": ${session.state}.`;
-    this.statusBar.command = "agentTerminal.phase0.disableCapture";
+      `Session "${session.identity.name}" (${session.identity.terminalId})\n` +
+      `Capture state: ${session.state}`;
+    this.statusBar.command = "agentTerminal.disableCapture";
     this.statusBar.show();
   }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

@@ -2,7 +2,7 @@
   "name": "agent-terminal-bridge",
   "displayName": "Agent Terminal Bridge",
   "description": "A consent-based bridge between VS Code terminals and coding agents.",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "publisher": "jmatchbox0406",
   "license": "UNLICENSED",
@@ -13,39 +13,79 @@
     "Other"
   ],
   "activationEvents": [
+    "onCommand:agentTerminal.enableCapture",
+    "onCommand:agentTerminal.disableCapture",
+    "onCommand:agentTerminal.renameSession",
+    "onCommand:agentTerminal.clearCapturedOutput",
+    "onCommand:agentTerminal.openBridgeDirectory",
+    "onCommand:agentTerminal.showRawOutput",
+    "onCommand:agentTerminal.showSanitizedOutput",
     "onCommand:agentTerminal.phase0.enableCapture",
     "onCommand:agentTerminal.phase0.disableCapture",
-    "onCommand:agentTerminal.phase0.showRawOutput",
-    "onCommand:agentTerminal.phase0.showSanitizedOutput"
+    "onStartupFinished"
   ],
   "main": "./dist/src/extension.js",
   "contributes": {
     "commands": [
       {
-        "command": "agentTerminal.phase0.enableCapture",
+        "command": "agentTerminal.enableCapture",
         "title": "Agent Terminal Bridge: Enable Capture for Active Terminal"
       },
       {
-        "command": "agentTerminal.phase0.disableCapture",
+        "command": "agentTerminal.disableCapture",
         "title": "Agent Terminal Bridge: Disable Capture for Active Terminal"
       },
       {
-        "command": "agentTerminal.phase0.showRawOutput",
+        "command": "agentTerminal.renameSession",
+        "title": "Agent Terminal Bridge: Rename Active Session"
+      },
+      {
+        "command": "agentTerminal.clearCapturedOutput",
+        "title": "Agent Terminal Bridge: Clear Captured Output"
+      },
+      {
+        "command": "agentTerminal.openBridgeDirectory",
+        "title": "Agent Terminal Bridge: Open Bridge Directory"
+      },
+      {
+        "command": "agentTerminal.showRawOutput",
         "title": "Agent Terminal Bridge: Show Raw Capture Output"
       },
       {
-        "command": "agentTerminal.phase0.showSanitizedOutput",
+        "command": "agentTerminal.showSanitizedOutput",
         "title": "Agent Terminal Bridge: Show Sanitized Capture Output"
       }
     ],
     "configuration": {
       "title": "Agent Terminal Bridge",
       "properties": {
-        "agentTerminal.phase0.shellIntegrationTimeoutMs": {
+        "agentTerminal.capture.maxLines": {
+          "type": "number",
+          "default": 2000,
+          "minimum": 1,
+          "description": "Maximum number of recent terminal output lines retained per session."
+        },
+        "agentTerminal.capture.persistToWorkspace": {
+          "type": "boolean",
+          "default": true,
+          "description": "Persist captured output under .agent-terminal in the first workspace folder."
+        },
+        "agentTerminal.capture.stripAnsi": {
+          "type": "boolean",
+          "default": true,
+          "description": "Remove ANSI control sequences before publishing Agent-readable output."
+        },
+        "agentTerminal.capture.writeDebounceMs": {
+          "type": "number",
+          "default": 300,
+          "minimum": 0,
+          "description": "Delay used to combine burst output before atomically publishing JSON."
+        },
+        "agentTerminal.capture.shellIntegrationTimeoutMs": {
           "type": "number",
           "default": 5000,
           "minimum": 1000,
-          "description": "How long Phase 0 waits for terminal shell integration before reporting it unavailable."
+          "description": "How long capture waits for terminal shell integration before reporting it unavailable."
         }
       }
     }
@@ -55,7 +95,7 @@
     "compile": "tsc -p tsconfig.json",
     "watch": "tsc -w -p tsconfig.json",
     "lint": "eslint src test",
-    "test": "npm run compile && node --test dist/test/ansi.test.js",
+    "test": "npm run compile && node --test dist/test/*.test.js",
     "check": "npm run compile && npm run lint && npm test"
   },
   "repository": {
