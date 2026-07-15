@@ -260,6 +260,8 @@ src/
 }
 ```
 
+若 request schema 無法提供可信的 `terminalId`，`invalid` response 的 `terminalId` 必須為 `null`，不得偽造 identity。
+
 允許的 `decision`：
 
 - `pasteOnly`
@@ -462,7 +464,7 @@ Agent Terminal: Run Self Test
 - `sessions.json` 與 output JSON。
 - Status bar 與基本命令。
 
-### Phase 2 — Confirmed Input
+### Phase 1.5 — Request State Machine
 
 - Request schema 與 watcher。
 - Terminal identity validation。
@@ -470,6 +472,16 @@ Agent Terminal: Run Self Test
 - Paste Only／Run／Reject。
 - Response JSON。
 - Expiry 與 duplicate request protection。
+- Immutable snapshot 與 serial queue。
+- Exactly-once protection within the live terminal identity lifetime。
+
+### Phase 2 — Confirmed Input Hardening
+
+- 長內容 read-only preview。
+- 完整 input validation 與 risk/secret classifier hardening。
+- Shell state 對抗測試。
+- Modal 顯示期間的 identity、reload 與 active-terminal race hardening。
+- History、crash recovery 與 accessibility polish。
 
 ### Phase 3 — Static Code Trace
 

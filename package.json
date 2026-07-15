@@ -2,7 +2,7 @@
   "name": "agent-terminal-bridge",
   "displayName": "Agent Terminal Bridge",
   "description": "A consent-based bridge between VS Code terminals and coding agents.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "publisher": "jmatchbox0406",
   "license": "UNLICENSED",
@@ -86,6 +86,44 @@
           "default": 5000,
           "minimum": 1000,
           "description": "How long capture waits for terminal shell integration before reporting it unavailable."
+        },
+        "agentTerminal.requests.maxCharacters": {
+          "type": "number",
+          "default": 8192,
+          "minimum": 1,
+          "description": "Maximum number of characters accepted in one terminal input request."
+        },
+        "agentTerminal.requests.maxLines": {
+          "type": "number",
+          "default": 50,
+          "minimum": 1,
+          "description": "Maximum number of lines accepted in one terminal input request."
+        },
+        "agentTerminal.requests.expireSeconds": {
+          "type": "number",
+          "default": 300,
+          "minimum": 1,
+          "description": "Recommended expiry window for Agent-created terminal input requests."
+        },
+        "agentTerminal.requests.defaultMode": {
+          "type": "string",
+          "enum": [
+            "pasteOnly",
+            "run"
+          ],
+          "default": "pasteOnly",
+          "description": "Recommended mode for Agent-created requests when no stronger intent is available."
+        },
+        "agentTerminal.requests.historyLimit": {
+          "type": "number",
+          "default": 20,
+          "minimum": 1,
+          "description": "Maximum number of completed request and response pairs retained."
+        },
+        "agentTerminal.security.rejectSecretLikeInput": {
+          "type": "boolean",
+          "default": true,
+          "description": "Reject terminal input requests that appear to contain passwords, tokens, API keys, or private keys."
         }
       }
     }

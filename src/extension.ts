@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 
 import { CaptureManager } from "./captureManager";
+import { RequestManager } from "./requestManager";
 import { WorkspaceBridge } from "./workspaceBridge";
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -20,6 +21,24 @@ export function activate(context: vscode.ExtensionContext): void {
     ready,
     unavailableReason,
   );
+  const requestManager =
+    bridge === undefined
+      ? undefined
+      : new RequestManager(bridge, captureManager, sanitizedOutput);
+  if (requestManager !== undefined) {
+    context.subscriptions.push(requestManager);
+    void ready
+      .then(() => requestManager.start())
+      .catch((error: unknown) => {
+        sanitizedOutput.appendLine(
+          JSON.stringify({
+            event: "request-manager-start-failed",
+            message: error instanceof Error ? error.message : String(error),
+            timestamp: new Date().toISOString(),
+          }),
+        );
+      });
+  }
 
   const enable = async (): Promise<void> => captureManager.enableActiveTerminal();
   const disable = async (): Promise<void> => captureManager.disableActiveTerminal();

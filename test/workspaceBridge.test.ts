@@ -10,6 +10,7 @@ import type {
   SessionMetadata,
   SessionsDocument,
 } from "../src/types";
+import type { TerminalInputResponse } from "../src/requestProtocol";
 import { WorkspaceBridge } from "../src/workspaceBridge";
 
 describe("WorkspaceBridge", () => {
@@ -113,6 +114,66 @@ describe("WorkspaceBridge", () => {
       await assert.rejects(stat(bridge.getOutputFilePath("terminal-one")));
     });
   });
+
+  it("atomically writes and detects a terminal input response", async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const bridge = new WorkspaceBridge(root, 0);
+      await bridge.initialize();
+      const response = createResponse("req-one", "rejected");
+      assert.equal(await bridge.responseExists(response.requestId), false);
+      await bridge.writeResponse(response);
+      assert.equal(await bridge.responseExists(response.requestId), true);
+      assert.deepEqual(
+        await readJson<TerminalInputResponse>(
+          bridge.getResponseFilePath(response.requestId),
+        ),
+        response,
+      );
+    });
+  });
+
+  it("retains only the newest completed request and response pairs", async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const bridge = new WorkspaceBridge(root, 0);
+      await bridge.initialize();
+      const { writeFile } = await import("node:fs/promises");
+      for (const requestId of ["req-one", "req-two", "req-three"]) {
+        await writeFile(bridge.getRequestFilePath(requestId), "{}\n", "utf8");
+        await bridge.writeResponse(createResponse(requestId, "rejected"));
+        await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      }
+      await bridge.cleanupCompletedRequestHistory(2);
+      const { readdir } = await import("node:fs/promises");
+      const requests = await readdir(bridge.requestsDirectoryPath);
+      const responses = await readdir(bridge.responsesDirectoryPath);
+      assert.equal(requests.length, 2);
+      assert.equal(responses.length, 2);
+      assert.equal(requests.includes("req-one.json"), false);
+      assert.equal(responses.includes("req-one.json"), false);
+    });
+  });
+
+  it("rejects unsafe request IDs before building a path", async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const bridge = new WorkspaceBridge(root, 0);
+      await bridge.initialize();
+      assert.throws(() => bridge.getResponseFilePath("../escape"));
+      await assert.rejects(bridge.responseExists("../escape"));
+    });
+  });
+
+  it("refreshes the generated runtime README on activation", async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const bridge = new WorkspaceBridge(root, 0);
+      await bridge.initialize();
+      const { writeFile } = await import("node:fs/promises");
+      const readme = path.join(root, ".agent-terminal", "README.md");
+      await writeFile(readme, "old content", "utf8");
+      await bridge.initialize();
+      const content = await readFile(readme, "utf8");
+      assert.match(content, /Extension-owned confirmation/u);
+    });
+  });
 });
 
 async function withTemporaryWorkspace(
@@ -151,5 +212,18 @@ function createOutput(
     capturedAt: "2026-07-15T00:00:01.000Z",
     lines,
     truncated: false,
+  };
+}
+
+function createResponse(
+  requestId: string,
+  decision: TerminalInputResponse["decision"],
+): TerminalInputResponse {
+  return {
+    version: 1,
+    requestId,
+    terminalId: "terminal-123e4567-e89b-42d3-a456-426614174000",
+    decision,
+    completedAt: "2026-07-15T08:01:00.000Z",
   };
 }

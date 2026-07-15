@@ -26,6 +26,13 @@ interface ChunkRecord {
   readonly timestamp: string;
 }
 
+export interface TerminalRequestTarget {
+  readonly terminal: vscode.Terminal;
+  readonly terminalId: string;
+  readonly name: string;
+  readonly terminalTitle: string;
+}
+
 export class CaptureManager implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly sessions = new Map<vscode.Terminal, CaptureSession>();
@@ -180,6 +187,37 @@ export class CaptureManager implements vscode.Disposable {
       return;
     }
     await vscode.env.openExternal(vscode.Uri.file(this.bridge.directoryPath));
+  }
+
+  public resolveRequestTarget(
+    terminalId: string,
+  ): TerminalRequestTarget | undefined {
+    for (const session of this.sessions.values()) {
+      if (
+        session.identity.terminalId === terminalId &&
+        (session.state === "armed" || session.state === "capturing")
+      ) {
+        return {
+          terminal: session.identity.terminal,
+          terminalId,
+          name: session.identity.name,
+          terminalTitle: session.identity.terminal.name,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  public isRequestTargetCurrent(
+    terminalId: string,
+    target: TerminalRequestTarget,
+  ): boolean {
+    const session = this.sessions.get(target.terminal);
+    return (
+      session !== undefined &&
+      session.identity.terminalId === terminalId &&
+      (session.state === "armed" || session.state === "capturing")
+    );
   }
 
   private async ensureBridgeReady(): Promise<boolean> {
