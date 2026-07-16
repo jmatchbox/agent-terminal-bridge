@@ -1,8 +1,18 @@
 import * as vscode from "vscode";
 
 import { ApprovalController } from "./approval";
+import {
+  DEFAULT_READ_ONLY_COMMAND_PATTERNS,
+  evaluateApprovalPolicy,
+  type ApprovalMode,
+  type ApprovalPolicy,
+} from "./approvalPolicy";
 import { CaptureManager, type TerminalRequestTarget } from "./captureManager";
-import type { RequestLimits, TerminalInputResponse } from "./requestProtocol";
+import type {
+  RequestLimits,
+  TerminalInputRequest,
+  TerminalInputResponse,
+} from "./requestProtocol";
 import {
   type ApprovalDecision,
   RequestStateMachine,
@@ -12,6 +22,8 @@ import { WorkspaceBridge } from "./workspaceBridge";
 
 export class RequestManager implements vscode.Disposable {
   private watcher: RequestWatcher<TerminalRequestTarget> | undefined;
+  private approval: ApprovalController | undefined;
+  private running = false;
 
   public constructor(
     private readonly bridge: WorkspaceBridge,
@@ -23,7 +35,9 @@ export class RequestManager implements vscode.Disposable {
     if (this.watcher !== undefined) {
       return;
     }
+    this.running = true;
     const approval = new ApprovalController();
+    this.approval = approval;
     const historyLimit = vscode.workspace
       .getConfiguration("agentTerminal.requests")
       .get<number>("historyLimit", 20);
@@ -34,8 +48,9 @@ export class RequestManager implements vscode.Disposable {
       resolveTarget: (terminalId): TerminalRequestTarget | undefined =>
         this.captureManager.resolveRequestTarget(terminalId),
       requestApproval: (request, target): Promise<ApprovalDecision> =>
-        approval.requestApproval(request, target),
+        this.requestApproval(request, target, approval),
       isTargetCurrent: (terminalId, target): boolean =>
+        this.running &&
         this.captureManager.isRequestTargetCurrent(terminalId, target),
       sendText: (target, text, addNewLine): void => {
         target.terminal.show(true);
@@ -47,6 +62,7 @@ export class RequestManager implements vscode.Disposable {
       },
       cleanupHistory: (): Promise<void> =>
         this.bridge.cleanupCompletedRequestHistory(historyLimit),
+      completedRequestHistoryLimit: historyLimit,
       onError: (error): void => this.logError(error),
     });
     this.watcher = new RequestWatcher(
@@ -65,8 +81,11 @@ export class RequestManager implements vscode.Disposable {
   }
 
   public dispose(): void {
+    this.running = false;
     this.watcher?.dispose();
     this.watcher = undefined;
+    this.approval?.dispose();
+    this.approval = undefined;
   }
 
   private getLimits(): RequestLimits {
@@ -74,9 +93,50 @@ export class RequestManager implements vscode.Disposable {
     return {
       maxCharacters: requests.get<number>("maxCharacters", 8192),
       maxLines: requests.get<number>("maxLines", 50),
+      maxExpirySeconds: requests.get<number>("expireSeconds", 300),
       rejectSecretLikeInput: vscode.workspace
         .getConfiguration("agentTerminal.security")
         .get<boolean>("rejectSecretLikeInput", true),
+    };
+  }
+
+  private async requestApproval(
+    request: TerminalInputRequest,
+    target: TerminalRequestTarget,
+    approval: ApprovalController,
+  ): Promise<ApprovalDecision> {
+    const assessment = evaluateApprovalPolicy(
+      request.text,
+      this.getApprovalPolicy(),
+    );
+    if (!assessment.autoApprove) {
+      return approval.requestApproval(request, target);
+    }
+    this.output.appendLine(
+      JSON.stringify({
+        decision: request.suggestedMode,
+        event: "request-auto-approved",
+        policy: "readOnlyAutoApprove",
+        requestId: request.requestId,
+        terminalId: request.terminalId,
+        timestamp: new Date().toISOString(),
+      }),
+    );
+    return request.suggestedMode;
+  }
+
+  private getApprovalPolicy(): ApprovalPolicy {
+    const approval = vscode.workspace.getConfiguration("agentTerminal.approval");
+    return {
+      mode: approval.get<ApprovalMode>("mode", "always"),
+      readOnlyCommandPatterns: approval.get<readonly string[]>(
+        "readOnlyCommandPatterns",
+        DEFAULT_READ_ONLY_COMMAND_PATTERNS,
+      ),
+      additionalDangerousCommandPatterns: approval.get<readonly string[]>(
+        "additionalDangerousCommandPatterns",
+        [],
+      ),
     };
   }
 

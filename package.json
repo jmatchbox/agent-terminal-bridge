@@ -20,8 +20,6 @@
     "onCommand:agentTerminal.openBridgeDirectory",
     "onCommand:agentTerminal.showRawOutput",
     "onCommand:agentTerminal.showSanitizedOutput",
-    "onCommand:agentTerminal.phase0.enableCapture",
-    "onCommand:agentTerminal.phase0.disableCapture",
     "onStartupFinished"
   ],
   "main": "./dist/src/extension.js",
@@ -103,22 +101,49 @@
           "type": "number",
           "default": 300,
           "minimum": 1,
-          "description": "Recommended expiry window for Agent-created terminal input requests."
-        },
-        "agentTerminal.requests.defaultMode": {
-          "type": "string",
-          "enum": [
-            "pasteOnly",
-            "run"
-          ],
-          "default": "pasteOnly",
-          "description": "Recommended mode for Agent-created requests when no stronger intent is available."
+          "description": "Maximum allowed lifetime in seconds for an Agent-created terminal input request."
         },
         "agentTerminal.requests.historyLimit": {
           "type": "number",
           "default": 20,
           "minimum": 1,
           "description": "Maximum number of completed request and response pairs retained."
+        },
+        "agentTerminal.approval.mode": {
+          "type": "string",
+          "enum": [
+            "always",
+            "readOnlyAutoApprove"
+          ],
+          "enumDescriptions": [
+            "Require Extension confirmation for every valid terminal input request.",
+            "Automatically approve only complete commands that match the read-only allowlist and pass all safety vetoes."
+          ],
+          "default": "always",
+          "description": "Controls when terminal input requests require interactive confirmation."
+        },
+        "agentTerminal.approval.readOnlyCommandPatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "(?:pwd|whoami|hostname|date|uptime|id|uname|Get-Date|Get-Location)",
+            "(?:ls|dir|ps|Get-ChildItem|Get-Process)(?:\\s+[^;&|<>\\r\\n]+)?",
+            "git\\s+(?:status|diff|log|show)(?:\\s+[^;&|<>\\r\\n]+)?",
+            "git\\s+branch\\s+--show-current",
+            "systemctl\\s+status(?:\\s+[^;&|<>\\r\\n]+)?",
+            "(?:echo|printf|Write-Output)(?:\\s+[^;&|<>\\r\\n]+)?"
+          ],
+          "description": "Case-insensitive regular expressions for complete commands eligible for automatic approval in readOnlyAutoApprove mode. Invalid patterns fail closed."
+        },
+        "agentTerminal.approval.additionalDangerousCommandPatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Case-insensitive regular expressions for environment-specific commands that must always require confirmation. These supplement non-removable built-in safety vetoes."
         },
         "agentTerminal.security.rejectSecretLikeInput": {
           "type": "boolean",
@@ -130,6 +155,12 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run check",
+    "package:vsix": "vsce package --skip-license --no-dependencies",
+    "package:bundle": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-bundle.ps1",
+    "release:dry-run": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Bump patch -DryRun",
+    "release:patch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Bump patch",
+    "release:minor": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Bump minor",
+    "release:major": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Bump major",
     "compile": "tsc -p tsconfig.json",
     "watch": "tsc -w -p tsconfig.json",
     "lint": "eslint src test",
@@ -144,6 +175,7 @@
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.13.3",
     "@types/vscode": "^1.125.0",
+    "@vscode/vsce": "^3.9.2",
     "eslint": "^10.7.0",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.64.0"

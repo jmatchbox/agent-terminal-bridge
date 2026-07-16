@@ -12,9 +12,12 @@ interface CaptureSession {
   readonly buffer: LineRingBuffer;
   readonly lineParser: StreamingLineParser;
   readonly ansiSanitizer: StreamingAnsiSanitizer;
+  readonly maxLines: number;
+  readonly stripAnsi: boolean;
   activeReaders: number;
   state: CaptureState;
   timeout: NodeJS.Timeout | undefined;
+  syncTimeout: NodeJS.Timeout | undefined;
   lastOutputAt: string | null;
 }
 
@@ -31,6 +34,8 @@ export interface TerminalRequestTarget {
   readonly terminalId: string;
   readonly name: string;
   readonly terminalTitle: string;
+  readonly shellIntegrationAvailable: boolean;
+  readonly shellExecutionActive: boolean;
 }
 
 export class CaptureManager implements vscode.Disposable {
@@ -41,6 +46,7 @@ export class CaptureManager implements vscode.Disposable {
     vscode.StatusBarAlignment.Left,
     100,
   );
+  private readonly sessionSyncDebounceMs: number;
 
   public constructor(
     private readonly rawOutput: vscode.OutputChannel,
@@ -49,6 +55,9 @@ export class CaptureManager implements vscode.Disposable {
     private readonly bridgeReady: Promise<void>,
     private readonly bridgeUnavailableReason: string | undefined,
   ) {
+    this.sessionSyncDebounceMs = vscode.workspace
+      .getConfiguration("agentTerminal.capture")
+      .get<number>("writeDebounceMs", 300);
     this.statusBar.command = "agentTerminal.enableCapture";
     this.statusBar.name = "Agent Terminal Bridge";
     this.disposables.push(
@@ -99,18 +108,20 @@ export class CaptureManager implements vscode.Disposable {
       return;
     }
 
-    const maxLines = vscode.workspace
-      .getConfiguration("agentTerminal.capture")
-      .get<number>("maxLines", 2000);
+    const captureConfiguration = vscode.workspace.getConfiguration("agentTerminal.capture");
+    const maxLines = captureConfiguration.get<number>("maxLines", 2000);
     const identity = this.registry.create(terminal);
     const session: CaptureSession = {
       identity,
       buffer: new LineRingBuffer(maxLines),
       lineParser: new StreamingLineParser(),
       ansiSanitizer: new StreamingAnsiSanitizer(),
+      maxLines,
+      stripAnsi: captureConfiguration.get<boolean>("stripAnsi", true),
       activeReaders: 0,
       state: terminal.shellIntegration === undefined ? "waiting" : "armed",
       timeout: undefined,
+      syncTimeout: undefined,
       lastOutputAt: null,
     };
     this.sessions.set(terminal, session);
@@ -194,14 +205,16 @@ export class CaptureManager implements vscode.Disposable {
   ): TerminalRequestTarget | undefined {
     for (const session of this.sessions.values()) {
       if (
-        session.identity.terminalId === terminalId &&
-        (session.state === "armed" || session.state === "capturing")
+        this.isActiveRequestSession(session, terminalId)
       ) {
         return {
           terminal: session.identity.terminal,
           terminalId,
           name: session.identity.name,
           terminalTitle: session.identity.terminal.name,
+          shellIntegrationAvailable:
+            session.identity.terminal.shellIntegration !== undefined,
+          shellExecutionActive: session.activeReaders > 0,
         };
       }
     }
@@ -214,9 +227,7 @@ export class CaptureManager implements vscode.Disposable {
   ): boolean {
     const session = this.sessions.get(target.terminal);
     return (
-      session !== undefined &&
-      session.identity.terminalId === terminalId &&
-      (session.state === "armed" || session.state === "capturing")
+      session !== undefined && this.isActiveRequestSession(session, terminalId)
     );
   }
 
@@ -244,6 +255,10 @@ export class CaptureManager implements vscode.Disposable {
     if (session.timeout !== undefined) {
       clearTimeout(session.timeout);
       session.timeout = undefined;
+    }
+    if (session.syncTimeout !== undefined) {
+      clearTimeout(session.syncTimeout);
+      session.syncTimeout = undefined;
     }
   }
 
@@ -357,7 +372,7 @@ export class CaptureManager implements vscode.Disposable {
           timestamp,
         };
         this.appendChunk(this.rawOutput, { ...baseRecord, chunk });
-        const sanitized = this.shouldStripAnsi()
+        const sanitized = session.stripAnsi
           ? session.ansiSanitizer.push(chunk)
           : chunk;
         this.appendChunk(this.sanitizedOutput, { ...baseRecord, chunk: sanitized });
@@ -366,7 +381,7 @@ export class CaptureManager implements vscode.Disposable {
           session.buffer.append(parsed.lines);
           session.lastOutputAt = timestamp;
           this.publishOutput(session, timestamp);
-          void this.syncSession(session);
+          this.scheduleSessionSync(session);
         }
       }
     } catch (error: unknown) {
@@ -378,6 +393,7 @@ export class CaptureManager implements vscode.Disposable {
       session.lineParser.finish();
       session.activeReaders = Math.max(0, session.activeReaders - 1);
       if (this.sessions.get(session.identity.terminal) === session) {
+        this.clearScheduledSessionSync(session);
         if (session.state !== "error") {
           session.state = session.activeReaders === 0 ? "armed" : "capturing";
         }
@@ -391,25 +407,61 @@ export class CaptureManager implements vscode.Disposable {
     if (this.bridge === undefined) {
       return;
     }
+    this.bridge.scheduleOutputFactory(
+      session.identity.terminalId,
+      () => this.createOutputSnapshot(session, capturedAt),
+      (error: unknown) => {
+        this.handleOutputWriteFailure(session, error);
+      },
+    );
+  }
+
+  private createOutputSnapshot(
+    session: CaptureSession,
+    capturedAt: string,
+  ): OutputSnapshot {
     const buffer = session.buffer.snapshot();
     const lines = [...buffer.lines];
     if (session.lineParser.partialLine.length > 0) {
       lines.push(session.lineParser.partialLine);
     }
-    const maxLines = vscode.workspace
-      .getConfiguration("agentTerminal.capture")
-      .get<number>("maxLines", 2000);
-    const overflow = Math.max(0, lines.length - maxLines);
-    const snapshot: OutputSnapshot = {
+    const overflow = Math.max(0, lines.length - session.maxLines);
+    return {
       terminalId: session.identity.terminalId,
       capturedAt,
       lines: overflow > 0 ? lines.slice(overflow) : lines,
       truncated:
         buffer.truncated || session.lineParser.hasTruncatedLine || overflow > 0,
     };
-    this.bridge.scheduleOutput(snapshot, (error: unknown) => {
-      this.handleOutputWriteFailure(session, error);
-    });
+  }
+
+  private scheduleSessionSync(session: CaptureSession): void {
+    if (session.syncTimeout !== undefined) {
+      clearTimeout(session.syncTimeout);
+    }
+    session.syncTimeout = setTimeout(() => {
+      session.syncTimeout = undefined;
+      if (this.sessions.get(session.identity.terminal) === session) {
+        void this.syncSession(session);
+      }
+    }, this.sessionSyncDebounceMs);
+  }
+
+  private clearScheduledSessionSync(session: CaptureSession): void {
+    if (session.syncTimeout !== undefined) {
+      clearTimeout(session.syncTimeout);
+      session.syncTimeout = undefined;
+    }
+  }
+
+  private isActiveRequestSession(
+    session: CaptureSession,
+    terminalId: string,
+  ): boolean {
+    return (
+      session.identity.terminalId === terminalId &&
+      (session.state === "armed" || session.state === "capturing")
+    );
   }
 
   private handleOutputWriteFailure(
@@ -509,12 +561,6 @@ export class CaptureManager implements vscode.Disposable {
           "No terminal output is being captured.",
       );
     }, configuredTimeout);
-  }
-
-  private shouldStripAnsi(): boolean {
-    return vscode.workspace
-      .getConfiguration("agentTerminal.capture")
-      .get<boolean>("stripAnsi", true);
   }
 
   private async showArmedWarning(terminal: vscode.Terminal): Promise<void> {

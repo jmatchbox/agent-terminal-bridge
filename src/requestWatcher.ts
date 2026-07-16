@@ -69,7 +69,7 @@ export class RequestWatcher<TTarget> implements vscode.Disposable {
       const candidate = parseRequestDocument(requestId, content, this.limits);
       if (
         candidate.kind === "invalid" &&
-        candidate.message.includes("incomplete or invalid") &&
+        candidate.reasonCode === "incomplete-json" &&
         attempt < 4
       ) {
         this.schedule(filePath, 50 * (attempt + 1), attempt + 1);

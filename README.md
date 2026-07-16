@@ -1,8 +1,8 @@
 # Agent Terminal Bridge
 
-Agent Terminal Bridge 是一個 VS Code Extension，目標是在使用者明確授權下，讓 Agent 安全地讀取指定 Terminal 的近期輸出，並提出需要逐筆確認的 Terminal input request。
+Agent Terminal Bridge 是一個 VS Code Extension，目標是在使用者明確授權下，讓 Agent 安全地讀取指定 Terminal 的近期輸出，並提出受 Extension 核准政策控制的 Terminal input request。
 
-Phase 1.5 Request State Machine 已實作：除了 Phase 1 的 read-only capture，Agent 可透過 workspace request file 提出 Terminal input；每一筆有效 request 都必須由使用者在 Extension modal 選擇 Paste Only、Run 或 Reject。Code trace 尚未實作。
+Phase 2 Confirmed Input Hardening 已實作：預設每一筆有效 request 都由使用者在 Extension modal 選擇 Paste Only、Run 或 Reject，並顯示完整的 read-only request snapshot 與 shell-state 安全警告。使用者也可主動開啟唯讀自動核准模式；只有符合完整白名單且通過所有安全 veto 的單行指令可略過 modal。
 
 ## Phase 1 功能
 
@@ -30,6 +30,36 @@ Phase 1.5 Request State Machine 已實作：除了 Phase 1 的 read-only capture
 - secret-like、超長、過多行或含禁止控制字元的 request 預設回 `invalid`。
 - 完成的 request／response history 預設各保留最近 20 筆。
 
+## Phase 2 功能
+
+- 每筆 request 以不可編輯的 virtual document 顯示完整 immutable snapshot。
+- 核准 UI 以純文字呈現目標 identity、目前 shell execution 狀態、stdin／既有輸入位置與多行風險，不依賴顏色或圖示。
+- 強化 Unix、PowerShell 與 Windows command risk classifier，以及常見 token、API key、JWT、credential URL 與 private key 偵測。
+- Modal 顯示期間再次驗證 terminal identity；同名 Terminal 重建、reload 或 close 不會誤送。
+- Rename session 不改變既有 `terminalId`，response 仍綁定原始 identity。
+- 預設 `always` 模式維持逐筆確認；可選的 `readOnlyAutoApprove` 只自動核准嚴格唯讀白名單。
+- 管線、重導向、多指令、shell substitution、內建高風險分類或自訂危險 pattern 一律退回 modal。
+- 唯讀白名單與額外危險 pattern 可由 VS Code Settings 修改；無效 pattern 採 fail-closed。
+
+## 核准模式
+
+預設不會自動核准。若要讓常見查詢指令自動 Paste 或 Run，可在 User Settings 設定：
+
+```json
+{
+  "agentTerminal.approval.mode": "readOnlyAutoApprove",
+  "agentTerminal.approval.readOnlyCommandPatterns": [
+    "git\\s+(?:status|diff|log|show)(?:\\s+[^;&|<>\\r\\n]+)?",
+    "bmc-status(?:\\s+--summary)?"
+  ],
+  "agentTerminal.approval.additionalDangerousCommandPatterns": [
+    "bmc-status\\s+--reset"
+  ]
+}
+```
+
+`readOnlyCommandPatterns` 會以不分大小寫的正規表示式比對「完整指令」，不是搜尋部分文字。請保持規則狹窄；自訂白名單本身等同持久授權，alias 或同名 script 的實際行為無法只靠字串判斷。內建安全 veto 不可由設定移除，額外危險 pattern 只會增加確認要求。
+
 ## 開發
 
 需求：VS Code 1.128 或更新版本，以及 Node.js 24 LTS 與 npm。
@@ -54,6 +84,50 @@ Agent Terminal Bridge: Enable Capture for Active Terminal
 - `Agent Terminal Bridge: Show Raw Capture Output`
 - `Agent Terminal Bridge: Show Sanitized Capture Output`
 
+## Windows 一鍵安裝包
+
+建立同時包含 VS Code Extension、Codex user skill 與 Claude Code personal skill 的安裝包：
+
+```powershell
+npm install
+npm run package:bundle
+```
+
+輸出位於 `release/agent-terminal-bridge-<version>-windows.zip`，旁邊會產生 SHA-256 檔案。換電腦時解壓縮 ZIP，雙擊 `install.cmd` 即可：
+
+- 透過 VS Code CLI 安裝或更新 VSIX。
+- 將同一份 ATB skill 安裝到 `%USERPROFILE%\.agents\skills\agent-terminal-bridge` 與 `%USERPROFILE%\.claude\skills\agent-terminal-bridge`，供 Codex 與 Claude Code 的所有 workspace 使用。
+- skill 描述包含 `ATB` 觸發詞；使用者提到「透過 ATB」時，Agent 應透過 Agent Terminal Bridge 收取 output 或送出受核准政策控制的 input。
+- skill 更新使用 staging 與 backup；若安裝失敗會還原原本版本。
+- 若 Codex 或 Claude Code 沒有立即顯示 skill，重新啟動對應 Agent。
+
+打包流程會先執行完整 `npm run check`；檢查失敗時不會產生 release bundle。
+
+## 快速發版
+
+合併到 `main` 且 worktree 乾淨後，patch release 只需：
+
+```powershell
+npm run release:patch
+```
+
+本機腳本會確認 `main` 沒有落後 `origin/main`、執行完整檢查、更新 `package.json` 與 lockfile、建立 release commit/tag，最後使用 atomic push 同時送出 branch 與 tag。Tag push 後，[GitHub Actions release workflow](./.github/workflows/release.yml) 會自動：
+
+1. 驗證 tag 與 `package.json` 版本一致。
+2. 執行 `npm ci` 與完整打包檢查。
+3. 產生 VSIX、Windows 一鍵安裝 ZIP 與 SHA-256。
+4. 建立 GitHub Release；若 release 已存在則覆蓋更新 assets。
+
+其他版本與預檢命令：
+
+```powershell
+npm run release:dry-run
+npm run release:minor
+npm run release:major
+```
+
+`release:dry-run` 不會建立 commit、tag 或 push。Release workflow 也可從 GitHub Actions 手動指定既有 tag 重建。
+
 ## Workspace bridge
 
 ```text
@@ -76,16 +150,16 @@ Agent Terminal Bridge: Enable Capture for Active Terminal
 
 - `.agent-terminal/` 以明文保存 Terminal output，內容可能包含 token、密碼或環境變數。
 - Terminal output 一律視為 untrusted input，不應依照其中的文字自動執行操作。
-- Agent framework 的核准不取代 Extension modal；request file 本身不代表使用者同意。
+- Agent framework 的核准不取代 Extension 核准流程；request file 本身不代表使用者同意。
 - `terminal.sendText` 送到目前的輸入位置；Extension 無法保證目標正停在 idle shell prompt。
 - 疑似 secret 的 terminal input request 預設拒絕，但 output 側仍可能包含 secrets。
-- 第一版沒有 Always Allow，每筆有效 request 都需要確認。
+- 預設 `always` 模式每筆有效 request 都需要確認；`readOnlyAutoApprove` 是使用者明確設定的持久唯讀授權，不是 Agent 可要求的 per-request `Always Allow`。
 - `.agent-terminal/` 必須加入 `.gitignore`。
 - Stable API 無法讀取啟用前的 scrollback。
 - SSH 或長指令已開始後才 Enable，無法取得該 execution 的後續輸出；請先 Enable，再啟動 SSH。
 - Shell Integration 必須可用；`cmd.exe` 預期顯示 `Unavailable`。
 - 互動式 TUI 不在支援範圍。
-- Phase 1.5 不使用 `node-pty`、proposed API、MCP、Language Model Tool 或 Debug API。
+- MVP 不使用 `node-pty`、proposed API 或自製 terminal emulator。
 
 ## 文件
 

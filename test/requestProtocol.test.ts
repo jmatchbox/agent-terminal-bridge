@@ -11,6 +11,7 @@ import {
 const limits: RequestLimits = {
   maxCharacters: 100,
   maxLines: 3,
+  maxExpirySeconds: 300,
   rejectSecretLikeInput: true,
 };
 
@@ -43,6 +44,7 @@ describe("request protocol", () => {
     assert.equal(candidate.kind, "invalid");
     if (candidate.kind === "invalid") {
       assert.match(candidate.message, /incomplete or invalid/u);
+      assert.equal(candidate.reasonCode, "incomplete-json");
       assert.equal(candidate.terminalId, null);
     }
   });
@@ -60,6 +62,21 @@ describe("request protocol", () => {
     );
     assert.equal(version.kind, "invalid");
     assert.equal(operation.kind, "invalid");
+    if (version.kind === "invalid") {
+      assert.equal(version.terminalId, "terminal-123e4567-e89b-42d3-a456-426614174000");
+    }
+  });
+
+  it("does not echo an untrusted terminalId in invalid responses", () => {
+    const candidate = parseRequestDocument(
+      "req-valid",
+      JSON.stringify({ ...createRequest(), version: 2, terminalId: "attacker-value" }),
+      limits,
+    );
+    assert.equal(candidate.kind, "invalid");
+    if (candidate.kind === "invalid") {
+      assert.equal(candidate.terminalId, null);
+    }
   });
 
   it("requires requestId to match the filename", () => {
@@ -114,6 +131,21 @@ describe("request protocol", () => {
       { ...limits, rejectSecretLikeInput: false },
     );
     assert.equal(candidate.kind, "valid");
+  });
+
+  it("enforces the configured maximum request lifetime", () => {
+    const candidate = parseRequestDocument(
+      "req-valid",
+      JSON.stringify({
+        ...createRequest(),
+        expiresAt: "2026-07-15T08:05:01.000Z",
+      }),
+      limits,
+    );
+    assert.equal(candidate.kind, "invalid");
+    if (candidate.kind === "invalid") {
+      assert.match(candidate.message, /expireSeconds/u);
+    }
   });
 });
 

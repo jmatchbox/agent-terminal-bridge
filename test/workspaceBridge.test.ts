@@ -52,6 +52,39 @@ describe("WorkspaceBridge", () => {
     });
   });
 
+  it("defers snapshot creation until the debounced publication", async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const bridge = new WorkspaceBridge(root, 5);
+      await bridge.initialize();
+      let snapshotCount = 0;
+      const createSnapshot = (): OutputSnapshot => {
+        snapshotCount += 1;
+        return createOutput("terminal-one", [String(snapshotCount)]);
+      };
+      bridge.scheduleOutputFactory("terminal-one", createSnapshot);
+      bridge.scheduleOutputFactory("terminal-one", createSnapshot);
+      assert.equal(snapshotCount, 0);
+      await bridge.flush();
+      assert.equal(snapshotCount, 1);
+    });
+  });
+
+  it("keeps requests available while captured output persistence is disabled", async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const bridge = new WorkspaceBridge(root, 0, () => undefined, false);
+      await bridge.initialize();
+      bridge.scheduleOutput(createOutput("terminal-one", ["secret output"]));
+      await bridge.flush();
+      await assert.rejects(stat(bridge.getOutputFilePath("terminal-one")));
+      const runtimeReadme = await readFile(
+        path.join(root, ".agent-terminal", "README.md"),
+        "utf8",
+      );
+      assert.match(runtimeReadme, /output persistence is disabled/u);
+      assert.match(runtimeReadme, /requests, and responses are still stored/u);
+    });
+  });
+
   it("removes output when capture is cleared", async () => {
     await withTemporaryWorkspace(async (root) => {
       const bridge = new WorkspaceBridge(root, 0);

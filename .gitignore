@@ -7,5 +7,6 @@ debug.log
 node_modules/
 dist/
 out/
+release/
 *.vsix
 .eslintcache

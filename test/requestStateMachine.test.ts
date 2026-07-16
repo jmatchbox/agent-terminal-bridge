@@ -14,13 +14,15 @@ import {
 
 interface Target {
   readonly id: string;
+  name: string;
 }
 
 interface Harness {
   readonly machine: RequestStateMachine<Target>;
   readonly responses: TerminalInputResponse[];
-  readonly sent: { text: string; addNewLine: boolean }[];
+  readonly sent: { targetId: string; text: string; addNewLine: boolean }[];
   readonly approvalOrder: string[];
+  readonly target: Target;
   setNow(value: string): void;
   setTargetCurrent(value: boolean): void;
 }
@@ -30,7 +32,11 @@ describe("RequestStateMachine", () => {
     const harness = createHarness(async () => "run");
     harness.machine.enqueue(validCandidate("req-one"));
     await harness.machine.whenIdle();
-    assert.deepEqual(harness.sent, [{ text: "echo req-one", addNewLine: true }]);
+    assert.deepEqual(harness.sent, [{
+      targetId: "target-original",
+      text: "echo req-one",
+      addNewLine: true,
+    }]);
     assert.equal(harness.responses[0]?.decision, "run");
   });
 
@@ -51,6 +57,33 @@ describe("RequestStateMachine", () => {
     assert.equal(harness.responses.length, 1);
   });
 
+  it("uses the first immutable snapshot when a pending request file changes", async () => {
+    let release: ((decision: ApprovalDecision) => void) | undefined;
+    const harness = createHarness(
+      () => new Promise<ApprovalDecision>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const original = validCandidate("req-snapshot");
+    assert.equal(harness.machine.enqueue(original), true);
+    await waitFor(() => release !== undefined);
+    assert.equal(original.kind, "valid");
+    if (original.kind !== "valid") {
+      throw new Error("Expected a valid request fixture.");
+    }
+    const replacement: RequestCandidate = {
+      kind: "valid",
+      request: Object.freeze({
+        ...original.request,
+        text: "echo modified-after-modal",
+      }),
+    };
+    assert.equal(harness.machine.enqueue(replacement), false);
+    release?.("run");
+    await harness.machine.whenIdle();
+    assert.equal(harness.sent[0]?.text, "echo req-snapshot");
+  });
+
   it("skips a request that already has a response", async () => {
     const harness = createHarness(async () => "run", new Set(["req-complete"]));
     harness.machine.enqueue(validCandidate("req-complete"));
@@ -66,6 +99,7 @@ describe("RequestStateMachine", () => {
       kind: "invalid",
       requestId: "req-invalid",
       terminalId: null,
+      reasonCode: "invalid-request",
       message: "Invalid schema.",
     });
     await harness.machine.whenIdle();
@@ -123,12 +157,107 @@ describe("RequestStateMachine", () => {
     assert.equal(changed.responses[0]?.decision, "invalid");
   });
 
+  it("does not send after the target closes and a same-name terminal replaces it", async () => {
+    let release: ((decision: ApprovalDecision) => void) | undefined;
+    const harness = createHarness(
+      () => new Promise<ApprovalDecision>((resolve) => {
+        release = resolve;
+      }),
+    );
+    harness.machine.enqueue(validCandidate("req-identity-race"));
+    await waitFor(() => release !== undefined);
+    harness.setTargetCurrent(false);
+    release?.("run");
+    await harness.machine.whenIdle();
+    assert.equal(harness.sent.length, 0);
+    assert.equal(harness.responses[0]?.decision, "invalid");
+  });
+
+  it("invalidates a pending approval when the extension reloads", async () => {
+    let release: ((decision: ApprovalDecision) => void) | undefined;
+    const harness = createHarness(
+      () => new Promise<ApprovalDecision>((resolve) => {
+        release = resolve;
+      }),
+    );
+    harness.machine.enqueue(validCandidate("req-reload-race"));
+    await waitFor(() => release !== undefined);
+    harness.setTargetCurrent(false);
+    release?.("pasteOnly");
+    await harness.machine.whenIdle();
+    assert.equal(harness.sent.length, 0);
+    assert.match(harness.responses[0]?.message ?? "", /session changed/u);
+  });
+
+  it("keeps the captured identity when a session is renamed during approval", async () => {
+    const harness = createHarness(async (_request, target) => {
+      target.name = "renamed-during-modal";
+      return "run";
+    });
+    harness.machine.enqueue(validCandidate("req-rename-race"));
+    await harness.machine.whenIdle();
+    assert.deepEqual(harness.sent.map((item) => item.targetId), ["target-original"]);
+    assert.equal(harness.responses[0]?.decision, "run");
+    assert.equal(
+      harness.responses[0]?.terminalId,
+      "terminal-123e4567-e89b-42d3-a456-426614174000",
+    );
+  });
+
   it("treats dismiss or reject as a non-writing final decision", async () => {
     const harness = createHarness(async () => "rejected");
     harness.machine.enqueue(validCandidate("req-reject"));
     await harness.machine.whenIdle();
     assert.equal(harness.sent.length, 0);
     assert.equal(harness.responses[0]?.decision, "rejected");
+  });
+
+  it("writes an invalid response when the approval interface fails", async () => {
+    const errors: unknown[] = [];
+    const responses: TerminalInputResponse[] = [];
+    const machine = new RequestStateMachine<Target>({
+      responseExists: async (): Promise<boolean> => false,
+      resolveTarget: (): Target => ({ id: "target", name: "test" }),
+      requestApproval: async (): Promise<ApprovalDecision> => {
+        throw new Error("preview failed");
+      },
+      isTargetCurrent: (): boolean => true,
+      sendText: (): void => assert.fail("Terminal input must not be sent."),
+      writeResponse: async (response): Promise<void> => {
+        responses.push(response);
+      },
+      cleanupHistory: async (): Promise<void> => undefined,
+      now: (): Date => new Date("2026-07-15T08:01:00.000Z"),
+      onError: (error): void => {
+        errors.push(error);
+      },
+    });
+    machine.enqueue(validCandidate("req-approval-error"));
+    await machine.whenIdle();
+    assert.equal(responses[0]?.decision, "invalid");
+    assert.match(responses[0]?.message ?? "", /approval interface failed/u);
+    assert.equal(errors.length, 1);
+  });
+
+  it("bounds completed request tracking without evicting in-flight IDs", async () => {
+    const machine = new RequestStateMachine<Target>({
+      responseExists: async (): Promise<boolean> => false,
+      resolveTarget: (): Target => ({ id: "target", name: "test" }),
+      requestApproval: async (): Promise<ApprovalDecision> => "rejected",
+      isTargetCurrent: (): boolean => true,
+      sendText: (): void => undefined,
+      writeResponse: async (): Promise<void> => undefined,
+      cleanupHistory: async (): Promise<void> => undefined,
+      completedRequestHistoryLimit: 2,
+    });
+    const first = validCandidate("req-history-one");
+    machine.enqueue(first);
+    machine.enqueue(validCandidate("req-history-two"));
+    machine.enqueue(validCandidate("req-history-three"));
+    assert.equal(machine.enqueue(first), false);
+    await machine.whenIdle();
+    assert.equal(machine.enqueue(first), true);
+    await machine.whenIdle();
   });
 
   it("serializes a burst of fifty requests", async () => {
@@ -159,7 +288,7 @@ describe("RequestStateMachine", () => {
     const request = validCandidate("req-write-fail");
     const machine = new RequestStateMachine<Target>({
       responseExists: async (): Promise<boolean> => false,
-      resolveTarget: (): Target => ({ id: "target" }),
+      resolveTarget: (): Target => ({ id: "target", name: "test" }),
       requestApproval: async (): Promise<ApprovalDecision> => "run",
       isTargetCurrent: (): boolean => true,
       sendText: (_target, text): void => {
@@ -191,22 +320,23 @@ function createHarness(
   targetExists = true,
 ): Harness {
   const responses: TerminalInputResponse[] = [];
-  const sent: { text: string; addNewLine: boolean }[] = [];
+  const sent: { targetId: string; text: string; addNewLine: boolean }[] = [];
   const approvalOrder: string[] = [];
+  const target: Target = { id: "target-original", name: "test" };
   let now = new Date("2026-07-15T08:01:00.000Z");
   let targetCurrent = true;
   const dependencies: RequestStateMachineDependencies<Target> = {
     responseExists: async (requestId): Promise<boolean> =>
       existingResponses.has(requestId),
     resolveTarget: (): Target | undefined =>
-      targetExists ? { id: "target" } : undefined,
+      targetExists ? target : undefined,
     requestApproval: async (request, target): Promise<ApprovalDecision> => {
       approvalOrder.push(request.requestId);
       return approve(request, target);
     },
     isTargetCurrent: (): boolean => targetCurrent,
-    sendText: (_target, text, addNewLine): void => {
-      sent.push({ text, addNewLine });
+    sendText: (approvedTarget, text, addNewLine): void => {
+      sent.push({ targetId: approvedTarget.id, text, addNewLine });
     },
     writeResponse: async (response): Promise<void> => {
       responses.push(response);
@@ -219,6 +349,7 @@ function createHarness(
     responses,
     sent,
     approvalOrder,
+    target,
     setNow(value: string): void {
       now = new Date(value);
     },

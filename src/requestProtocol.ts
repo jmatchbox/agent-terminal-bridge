@@ -1,4 +1,5 @@
 import { detectSecretLikeInput } from "./riskClassifier";
+import { isTerminalId } from "./terminalId";
 
 export type SuggestedMode = "pasteOnly" | "run";
 export type RequestDecision =
@@ -31,8 +32,11 @@ export interface TerminalInputResponse {
 export interface RequestLimits {
   readonly maxCharacters: number;
   readonly maxLines: number;
+  readonly maxExpirySeconds: number;
   readonly rejectSecretLikeInput: boolean;
 }
+
+export type InvalidRequestReasonCode = "incomplete-json" | "invalid-request";
 
 export type RequestCandidate =
   | {
@@ -43,13 +47,11 @@ export type RequestCandidate =
       readonly kind: "invalid";
       readonly requestId: string;
       readonly terminalId: string | null;
+      readonly reasonCode: InvalidRequestReasonCode;
       readonly message: string;
     };
 
 const REQUEST_ID_PATTERN = /^req-[A-Za-z0-9_-]{1,116}$/u;
-const TERMINAL_ID_PATTERN =
-  /^terminal-[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
-
 export function isSafeRequestId(value: string): boolean {
   return REQUEST_ID_PATTERN.test(value);
 }
@@ -63,58 +65,75 @@ export function parseRequestDocument(
   try {
     value = JSON.parse(content.replace(/^\uFEFF/u, "")) as unknown;
   } catch {
-    return invalid(fileRequestId, null, "Request JSON is incomplete or invalid.");
+    return invalid(
+      fileRequestId,
+      null,
+      "incomplete-json",
+      "Request JSON is incomplete or invalid.",
+    );
   }
   if (!isRecord(value)) {
-    return invalid(fileRequestId, null, "Request must be a JSON object.");
+    return invalid(fileRequestId, null, "invalid-request", "Request must be a JSON object.");
   }
-  const terminalId = typeof value.terminalId === "string" ? value.terminalId : null;
+  const suppliedTerminalId = typeof value.terminalId === "string" ? value.terminalId : null;
+  const terminalId =
+    suppliedTerminalId !== null && isTerminalId(suppliedTerminalId)
+      ? suppliedTerminalId
+      : null;
   if (value.version !== 1) {
-    return invalid(fileRequestId, terminalId, "Unsupported request version.");
+    return invalid(fileRequestId, terminalId, "invalid-request", "Unsupported request version.");
   }
   if (value.requestId !== fileRequestId || !isSafeRequestId(fileRequestId)) {
-    return invalid(fileRequestId, terminalId, "requestId must match the request filename.");
+    return invalid(fileRequestId, terminalId, "invalid-request", "requestId must match the request filename.");
   }
-  if (terminalId === null || !TERMINAL_ID_PATTERN.test(terminalId)) {
-    return invalid(fileRequestId, terminalId, "terminalId is invalid.");
+  if (terminalId === null) {
+    return invalid(fileRequestId, null, "invalid-request", "terminalId is invalid.");
   }
   if (value.operation !== "sendText") {
-    return invalid(fileRequestId, terminalId, "Unsupported request operation.");
+    return invalid(fileRequestId, terminalId, "invalid-request", "Unsupported request operation.");
   }
   if (typeof value.text !== "string" || value.text.trim().length === 0) {
-    return invalid(fileRequestId, terminalId, "Request text cannot be empty.");
+    return invalid(fileRequestId, terminalId, "invalid-request", "Request text cannot be empty.");
   }
   if (value.text.length > limits.maxCharacters) {
-    return invalid(fileRequestId, terminalId, "Request text exceeds maxCharacters.");
+    return invalid(fileRequestId, terminalId, "invalid-request", "Request text exceeds maxCharacters.");
   }
   const lineCount = countLines(value.text);
   if (lineCount > limits.maxLines) {
-    return invalid(fileRequestId, terminalId, "Request text exceeds maxLines.");
+    return invalid(fileRequestId, terminalId, "invalid-request", "Request text exceeds maxLines.");
   }
   if (containsForbiddenControlCharacter(value.text)) {
-    return invalid(fileRequestId, terminalId, "Request text contains a forbidden control character.");
+    return invalid(fileRequestId, terminalId, "invalid-request", "Request text contains a forbidden control character.");
   }
   if (value.suggestedMode !== "pasteOnly" && value.suggestedMode !== "run") {
-    return invalid(fileRequestId, terminalId, "suggestedMode is invalid.");
+    return invalid(fileRequestId, terminalId, "invalid-request", "suggestedMode is invalid.");
   }
   if (typeof value.reason !== "string" || value.reason.trim().length === 0) {
-    return invalid(fileRequestId, terminalId, "Request reason cannot be empty.");
+    return invalid(fileRequestId, terminalId, "invalid-request", "Request reason cannot be empty.");
   }
   if (value.reason.length > 1000) {
-    return invalid(fileRequestId, terminalId, "Request reason is too long.");
+    return invalid(fileRequestId, terminalId, "invalid-request", "Request reason is too long.");
   }
   if (typeof value.createdAt !== "string" || typeof value.expiresAt !== "string") {
-    return invalid(fileRequestId, terminalId, "Request timestamps are invalid.");
+    return invalid(fileRequestId, terminalId, "invalid-request", "Request timestamps are invalid.");
   }
   const createdAt = Date.parse(value.createdAt);
   const expiresAt = Date.parse(value.expiresAt);
   if (!Number.isFinite(createdAt) || !Number.isFinite(expiresAt) || expiresAt <= createdAt) {
-    return invalid(fileRequestId, terminalId, "Request timestamps are invalid.");
+    return invalid(fileRequestId, terminalId, "invalid-request", "Request timestamps are invalid.");
+  }
+  if (expiresAt - createdAt > limits.maxExpirySeconds * 1000) {
+    return invalid(
+      fileRequestId,
+      terminalId,
+      "invalid-request",
+      "Request expiry exceeds the configured expireSeconds limit.",
+    );
   }
   if (limits.rejectSecretLikeInput) {
     const secretReason = detectSecretLikeInput(value.text);
     if (secretReason !== undefined) {
-      return invalid(fileRequestId, terminalId, secretReason);
+      return invalid(fileRequestId, terminalId, "invalid-request", secretReason);
     }
   }
   const request: TerminalInputRequest = Object.freeze({
@@ -136,15 +155,16 @@ export function countLines(text: string): number {
 }
 
 export function isMultiline(text: string): boolean {
-  return /[\r\n]/u.test(text);
+  return countLines(text) > 1;
 }
 
 function invalid(
   requestId: string,
   terminalId: string | null,
+  reasonCode: InvalidRequestReasonCode,
   message: string,
 ): RequestCandidate {
-  return { kind: "invalid", requestId, terminalId, message };
+  return { kind: "invalid", requestId, terminalId, reasonCode, message };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

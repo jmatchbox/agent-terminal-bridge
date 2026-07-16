@@ -1,0 +1,102 @@
+name: Release Windows bundle
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to rebuild, for example v0.2.1"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: "release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish Windows bundle
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v6
+        with:
+          ref: "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Validate tag and package version
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Invalid stable release tag: $env:RELEASE_TAG"
+          }
+
+          $version = [string]((Get-Content package.json -Raw | ConvertFrom-Json).version)
+          if ($env:RELEASE_TAG -ne "v$version") {
+            throw "Tag $env:RELEASE_TAG does not match package.json version $version."
+          }
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build installer bundle
+        run: npm run package:bundle
+
+      - name: Verify release assets
+        id: assets
+        shell: pwsh
+        run: |
+          $version = [string]((Get-Content package.json -Raw | ConvertFrom-Json).version)
+          $releaseRoot = Join-Path $PWD "release"
+          $zip = Join-Path $releaseRoot "agent-terminal-bridge-$version-windows.zip"
+          $hashFile = "$zip.sha256"
+          $vsix = Join-Path $releaseRoot "agent-terminal-bridge-$version-windows\agent-terminal-bridge-$version.vsix"
+
+          foreach ($path in @($zip, $hashFile, $vsix)) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing release asset: $path"
+            }
+          }
+
+          $expectedHash = ((Get-Content -LiteralPath $hashFile -Raw).Trim() -split '\s+')[0]
+          $actualHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expectedHash -ne $actualHash) {
+            throw "Bundle SHA-256 verification failed."
+          }
+
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+          "hash=$hashFile" >> $env:GITHUB_OUTPUT
+          "vsix=$vsix" >> $env:GITHUB_OUTPUT
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          ZIP_PATH: "${{ steps.assets.outputs.zip }}"
+          HASH_PATH: "${{ steps.assets.outputs.hash }}"
+          VSIX_PATH: "${{ steps.assets.outputs.vsix }}"
+        run: |
+          gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:RELEASE_TAG $env:ZIP_PATH $env:HASH_PATH $env:VSIX_PATH --clobber --repo $env:GITHUB_REPOSITORY
+          } else {
+            gh release create $env:RELEASE_TAG $env:ZIP_PATH $env:HASH_PATH $env:VSIX_PATH --verify-tag --generate-notes --title "Agent Terminal Bridge $env:RELEASE_TAG" --repo $env:GITHUB_REPOSITORY
+          }
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "GitHub Release publication failed with exit code $LASTEXITCODE."
+          }

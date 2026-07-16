@@ -68,8 +68,6 @@ export function activate(context: vscode.ExtensionContext): void {
       "agentTerminal.showSanitizedOutput",
       () => sanitizedOutput.show(true),
     ),
-    vscode.commands.registerCommand("agentTerminal.phase0.enableCapture", enable),
-    vscode.commands.registerCommand("agentTerminal.phase0.disableCapture", disable),
   );
 }
 
@@ -99,22 +97,9 @@ function createWorkspaceBridge(output: vscode.OutputChannel): BridgeSetup {
         `Workspace scheme "${folder.uri.scheme}" is not supported for Phase 1 persistence.`,
     };
   }
-  if (
-    !vscode.workspace
-      .getConfiguration("agentTerminal.capture")
-      .get<boolean>("persistToWorkspace", true)
-  ) {
-    return {
-      bridge: undefined,
-      ready: Promise.resolve(),
-      unavailableReason:
-        "Workspace persistence is disabled by agentTerminal.capture.persistToWorkspace.",
-    };
-  }
-
-  const debounceMs = vscode.workspace
-    .getConfiguration("agentTerminal.capture")
-    .get<number>("writeDebounceMs", 300);
+  const captureConfiguration = vscode.workspace.getConfiguration("agentTerminal.capture");
+  const debounceMs = captureConfiguration.get<number>("writeDebounceMs", 300);
+  const persistOutput = captureConfiguration.get<boolean>("persistToWorkspace", true);
   const bridge = new WorkspaceBridge(folder.uri.fsPath, debounceMs, (error) => {
     output.appendLine(
       JSON.stringify({
@@ -123,7 +108,7 @@ function createWorkspaceBridge(output: vscode.OutputChannel): BridgeSetup {
         timestamp: new Date().toISOString(),
       }),
     );
-  });
+  }, persistOutput);
   const ready = bridge.initialize().then(async () => {
     if (!(await bridge.isIgnoredByGit())) {
       void vscode.window.showWarningMessage(

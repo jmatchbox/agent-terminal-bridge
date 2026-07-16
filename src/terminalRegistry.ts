@@ -1,7 +1,6 @@
-import { randomUUID } from "node:crypto";
-
 import * as vscode from "vscode";
 
+import { createTerminalId } from "./terminalId";
 import type { CaptureState, SessionMetadata } from "./types";
 
 export interface TerminalIdentity {
@@ -27,10 +26,6 @@ export class TerminalRegistry {
     };
     this.identities.set(terminal, identity);
     return identity;
-  }
-
-  public get(terminal: vscode.Terminal): TerminalIdentity | undefined {
-    return this.identities.get(terminal);
   }
 
   public rename(terminal: vscode.Terminal, name: string): TerminalIdentity | undefined {
@@ -65,8 +60,4 @@ export class TerminalRegistry {
       lastOutputAt,
     };
   }
-}
-
-export function createTerminalId(): string {
-  return `terminal-${randomUUID()}`;
 }

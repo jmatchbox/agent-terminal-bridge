@@ -1,11 +1,12 @@
 import type {
   RequestCandidate,
   RequestDecision,
+  SuggestedMode,
   TerminalInputRequest,
   TerminalInputResponse,
 } from "./requestProtocol";
 
-export type ApprovalDecision = "pasteOnly" | "run" | "rejected";
+export type ApprovalDecision = SuggestedMode | "rejected";
 
 export interface RequestStateMachineDependencies<TTarget> {
   readonly responseExists: (requestId: string) => Promise<boolean>;
@@ -25,19 +26,27 @@ export interface RequestStateMachineDependencies<TTarget> {
   ) => void;
   readonly writeResponse: (response: TerminalInputResponse) => Promise<void>;
   readonly cleanupHistory: () => Promise<void>;
+  readonly completedRequestHistoryLimit?: number;
   readonly now?: () => Date;
   readonly onError?: (error: unknown) => void;
 }
 
 export class RequestStateMachine<TTarget> {
-  private readonly seenRequestIds = new Set<string>();
+  private readonly inFlightRequestIds = new Set<string>();
+  private readonly completedRequestIds = new Map<string, true>();
+  private readonly completedRequestHistoryLimit: number;
   private readonly queue: RequestCandidate[] = [];
   private readonly idleResolvers = new Set<() => void>();
   private draining = false;
 
   public constructor(
     private readonly dependencies: RequestStateMachineDependencies<TTarget>,
-  ) {}
+  ) {
+    this.completedRequestHistoryLimit = Math.max(
+      1,
+      Math.floor(dependencies.completedRequestHistoryLimit ?? 1000),
+    );
+  }
 
   public get pendingCount(): number {
     return this.queue.length + (this.draining ? 1 : 0);
@@ -46,10 +55,13 @@ export class RequestStateMachine<TTarget> {
   public enqueue(candidate: RequestCandidate): boolean {
     const requestId =
       candidate.kind === "valid" ? candidate.request.requestId : candidate.requestId;
-    if (this.seenRequestIds.has(requestId)) {
+    if (
+      this.inFlightRequestIds.has(requestId) ||
+      this.completedRequestIds.has(requestId)
+    ) {
       return false;
     }
-    this.seenRequestIds.add(requestId);
+    this.inFlightRequestIds.add(requestId);
     this.queue.push(candidate);
     void this.drain();
     return true;
@@ -116,7 +128,19 @@ export class RequestStateMachine<TTarget> {
         );
         return;
       }
-      const decision = await this.dependencies.requestApproval(request, target);
+      let decision: ApprovalDecision;
+      try {
+        decision = await this.dependencies.requestApproval(request, target);
+      } catch (error: unknown) {
+        this.dependencies.onError?.(error);
+        await this.finalize(
+          request.requestId,
+          request.terminalId,
+          "invalid",
+          "The approval interface failed. No terminal input was sent.",
+        );
+        return;
+      }
       if (this.isExpired(request)) {
         await this.finalize(request.requestId, request.terminalId, "expired");
         return;
@@ -138,6 +162,8 @@ export class RequestStateMachine<TTarget> {
       await this.finalize(request.requestId, request.terminalId, decision);
     } catch (error: unknown) {
       this.dependencies.onError?.(error);
+    } finally {
+      this.rememberCompleted(requestId);
     }
   }
 
@@ -164,5 +190,18 @@ export class RequestStateMachine<TTarget> {
 
   private now(): Date {
     return this.dependencies.now?.() ?? new Date();
+  }
+
+  private rememberCompleted(requestId: string): void {
+    this.inFlightRequestIds.delete(requestId);
+    this.completedRequestIds.delete(requestId);
+    this.completedRequestIds.set(requestId, true);
+    while (this.completedRequestIds.size > this.completedRequestHistoryLimit) {
+      const oldest = this.completedRequestIds.keys().next().value as string | undefined;
+      if (oldest === undefined) {
+        break;
+      }
+      this.completedRequestIds.delete(oldest);
+    }
   }
 }
