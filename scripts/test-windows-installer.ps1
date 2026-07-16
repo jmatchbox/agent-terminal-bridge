@@ -17,15 +17,24 @@ function Assert-Equal {
 
 $bundle = [System.IO.Path]::GetFullPath($BundleDirectory)
 $policyHelper = Join-Path $bundle 'execution-policy.ps1'
+$mcpRegistrationHelper = Join-Path $bundle 'mcp-registration.ps1'
 $publishHelper = Join-Path $bundle 'skill\agent-terminal-bridge\scripts\publish-request.ps1'
 $waitHelper = Join-Path $bundle 'skill\agent-terminal-bridge\scripts\wait-response.ps1'
-foreach ($path in @($policyHelper, $publishHelper, $waitHelper)) {
+$mcpExecutable = Join-Path $bundle 'mcp\atb-mcp.exe'
+foreach ($path in @($policyHelper, $mcpRegistrationHelper, $publishHelper, $waitHelper, $mcpExecutable)) {
   if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
     throw "Missing Windows bundle helper: $path"
   }
 }
 
+$mcpVersion = (& $mcpExecutable --version).Trim()
+if ($LASTEXITCODE -ne 0) {
+  throw "Bundled MCP executable failed with exit code $LASTEXITCODE."
+}
+Assert-Equal 'agent-terminal-bridge-mcp 0.3.0-dev.1' $mcpVersion 'Bundled MCP version is invalid.'
+
 . $policyHelper
+. $mcpRegistrationHelper
 
 $allUndefined = Get-AtbExecutionPolicyAssessment -Policies @{
   MachinePolicy = 'Undefined'; UserPolicy = 'Undefined'; CurrentUser = 'Undefined'; LocalMachine = 'Undefined'
@@ -52,6 +61,33 @@ Assert-Equal $false $allSigned.Allowed 'AllSigned cannot guarantee the VS Code i
 
 $testRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('.agent-terminal-bridge.windows-test-' + [guid]::NewGuid().ToString('D'))
 try {
+  $fakeBin = Join-Path $testRoot 'fake-bin'
+  New-Item -ItemType Directory -Force -Path $fakeBin | Out-Null
+  $fakeLog = Join-Path $testRoot 'mcp.log'
+  $fakeCodex = Join-Path $fakeBin 'codex.cmd'
+  [System.IO.File]::WriteAllText(
+    $fakeCodex,
+    "@echo off`r`nif `%1==mcp if `%2==list exit /b 0`r`nif `%1==mcp if `%2==get exit /b 1`r`necho `%*>>`"$fakeLog`"`r`nexit /b 0`r`n",
+    [System.Text.Encoding]::ASCII
+  )
+  $previousPath = $env:PATH
+  try {
+    $env:PATH = $fakeBin
+    $plans = @(Get-AtbMcpRegistrationPlans -ExecutablePath 'C:\Users\test\.agent-terminal-bridge\bin\atb-mcp.exe')
+    Assert-Equal 1 $plans.Count 'Exactly one fake MCP client must be detected.'
+    Install-AtbMcpRegistrations -Plans $plans
+    Assert-Equal $true $plans[0].Created 'MCP registration must be tracked for rollback.'
+    Remove-AtbCreatedMcpRegistrations -Plans $plans
+    Assert-Equal $false $plans[0].Created 'MCP rollback must clear the created marker.'
+    $registrationLog = Get-Content -LiteralPath $fakeLog -Raw
+    if ($registrationLog -notmatch 'mcp add agent-terminal-bridge' -or
+        $registrationLog -notmatch 'mcp remove agent-terminal-bridge') {
+      throw 'MCP add/remove commands were not issued as expected.'
+    }
+  } finally {
+    $env:PATH = $previousPath
+  }
+
   $bridge = Join-Path $testRoot '.agent-terminal'
   $requests = Join-Path $bridge 'requests'
   $responses = Join-Path $bridge 'responses'

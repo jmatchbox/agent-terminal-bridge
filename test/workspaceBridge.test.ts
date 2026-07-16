@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import type {
   OutputDocument,
   OutputSnapshot,
+  RuntimeDocument,
   SessionMetadata,
   SessionsDocument,
 } from "../src/types";
@@ -26,10 +27,15 @@ describe("WorkspaceBridge", () => {
       const sessions = await readJson<SessionsDocument>(
         path.join(root, ".agent-terminal", "sessions.json"),
       );
+      const runtime = await readJson<RuntimeDocument>(
+        path.join(root, '.agent-terminal', 'runtime.json'),
+      );
       const output = await readJson<OutputDocument>(
         bridge.getOutputFilePath("terminal-one"),
       );
       assert.equal(sessions.version, 1);
+      assert.equal(runtime.version, 1);
+      assert.equal(runtime.requestWatcherReady, false);
       assert.equal(sessions.sessions[0]?.terminalId, "terminal-one");
       assert.deepEqual(output.lines, ["first", "latest"]);
       assert.equal(output.sequence, 1);

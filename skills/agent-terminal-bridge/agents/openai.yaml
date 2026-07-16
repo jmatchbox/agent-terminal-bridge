@@ -1,4 +1,4 @@
 interface:
   display_name: "Agent Terminal Bridge"
-  short_description: "Use ATB for terminal output and authorized input"
-  default_prompt: "Use $agent-terminal-bridge (ATB) to inspect a captured terminal or propose authorized terminal input."
+  short_description: "Use ATB MCP for terminal output and authorized input"
+  default_prompt: "Use $agent-terminal-bridge to inspect a captured terminal or propose authorized input through ATB MCP."

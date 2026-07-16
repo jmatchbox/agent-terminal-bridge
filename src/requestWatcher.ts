@@ -1,4 +1,4 @@
-import { readFile, readdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import * as vscode from "vscode";
@@ -8,17 +8,20 @@ import {
   parseRequestDocument,
   type RequestLimits,
 } from "./requestProtocol";
+import { RequestDirectoryScanner } from './requestDirectoryScanner';
 import { RequestStateMachine } from "./requestStateMachine";
 
 export class RequestWatcher<TTarget> implements vscode.Disposable {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly disposables: vscode.Disposable[] = [];
+  private scanner: RequestDirectoryScanner | undefined;
 
   public constructor(
     private readonly requestsDirectory: string,
     private readonly stateMachine: RequestStateMachine<TTarget>,
     private readonly limits: RequestLimits,
     private readonly onError: (error: unknown) => void,
+    private readonly rescanIntervalMs = 1000,
   ) {}
 
   public async start(): Promise<void> {
@@ -30,15 +33,18 @@ export class RequestWatcher<TTarget> implements vscode.Disposable {
       watcher.onDidCreate((uri) => this.schedule(uri.fsPath)),
       watcher.onDidChange((uri) => this.schedule(uri.fsPath)),
     );
-    const existing = (await readdir(this.requestsDirectory))
-      .filter((name) => name.endsWith(".json"))
-      .sort((left, right) => left.localeCompare(right));
-    for (const name of existing) {
-      this.schedule(path.join(this.requestsDirectory, name), 0);
-    }
+    this.scanner = new RequestDirectoryScanner(
+      this.requestsDirectory,
+      (filePath) => this.schedule(filePath, 0),
+      this.onError,
+      this.rescanIntervalMs,
+    );
+    await this.scanner.start();
   }
 
   public dispose(): void {
+    this.scanner?.dispose();
+    this.scanner = undefined;
     for (const timer of this.timers.values()) {
       clearTimeout(timer);
     }

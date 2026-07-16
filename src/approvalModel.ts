@@ -39,9 +39,11 @@ export function createApprovalPresentation(
     `Terminal ID: ${target.terminalId}`,
     `Requested mode: ${request.suggestedMode}`,
     `Reason: ${request.reason}`,
+    `Expires at: ${request.expiresAt}`,
     `Lines: ${lineCount}`,
     "The exact immutable request snapshot is open in a read-only editor.",
     "Warnings are written as text so they do not depend on color or icons.",
+    "If this request expires before a selection, the Extension records expired and sends no text.",
     "",
     warningDetail,
     "",
@@ -56,11 +58,36 @@ export function createApprovalPresentation(
   });
 }
 
+export function isAutoApprovalShellStateSafe(
+  target: ApprovalTargetSnapshot,
+): boolean {
+  return target.shellIntegrationAvailable &&
+    !target.shellExecutionActive &&
+    !isLikelyInteractiveProgramTitle(target.terminalTitle);
+}
+
+export function isLikelyInteractiveProgramTitle(title: string): boolean {
+  const executable = title
+    .trim()
+    .split(/[\\/]/u)
+    .at(-1)
+    ?.split(/\s+/u)[0]
+    ?.replace(/\.exe$/iu, '') ?? '';
+  return /^(?:python(?:\d+(?:\.\d+)*)?|ipython|node|deno|bun|irb|ruby|php|lua|sqlite3|psql|mysql|gdb|lldb)$/iu.test(
+    executable,
+  );
+}
+
 function createShellStateWarnings(
   target: ApprovalTargetSnapshot,
   multiline: boolean,
 ): readonly string[] {
   const warnings: string[] = [];
+  if (isLikelyInteractiveProgramTitle(target.terminalTitle)) {
+    warnings.push(
+      `The terminal title "${target.terminalTitle}" appears to name an interactive non-shell program. Input may be evaluated by a REPL instead of a shell.`,
+    );
+  }
   if (target.shellExecutionActive) {
     warnings.push(
       "Shell integration reports an active command. Input may be consumed by that process instead of a shell prompt.",

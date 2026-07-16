@@ -4,6 +4,16 @@ Agent Terminal Bridge 是一個 VS Code Extension，目標是在使用者明確�
 
 Phase 2 Confirmed Input Hardening 已實作：預設每一筆有效 request 都由使用者在 Extension modal 選擇 Paste Only、Run 或 Reject，並顯示完整的 read-only request snapshot 與 shell-state 安全警告。使用者也可主動開啟唯讀自動核准模式；只有符合完整白名單且通過所有安全 veto 的單行指令可略過 modal。
 
+## MCP preview（開發分支）
+
+`agent/mcp-adapter` 提供本機 stdio MCP server，包含 `atb_health`、`atb_list_sessions`、`atb_read_output`、`atb_propose_input` 與 `atb_get_request_status`。Adapter 不直接操作 Terminal；它只驗證並發布 proposal，最終仍由 Extension 的 modal 或使用者唯讀政策決定。
+
+- MCP 使用 standalone executable，安裝端不需要 Node.js 或 `npx`。
+- Extension 以 `runtime.json` 發布 watcher readiness 與 heartbeat；MCP 偵測 stale runtime 時 fail closed。
+- Request watcher 除檔案事件外每秒 bounded rescan，補救 Remote／WSL 漏失事件。
+- Skill 預設 MCP-first；只有 MCP tools 不存在時才走 file fallback，health unhealthy 不得 fallback 或重複發布。
+- 開發時可執行 `npm run mcp:start`；建立目前平台 standalone 使用 `npm run mcp:build`。
+
 ## Phase 1 功能
 
 - 每個 Terminal 取得不可重用的 UUID-based `terminalId`。
@@ -96,12 +106,14 @@ npm run package:bundle
 輸出位於 `release/agent-terminal-bridge-<version>-windows.zip`，旁邊會產生 SHA-256 檔案。換電腦時解壓縮 ZIP，雙擊 `install.cmd` 即可：
 
 - 透過 VS Code CLI 安裝或更新 VSIX。
+- 安裝 standalone `atb-mcp.exe`，並對偵測到的 Codex／Claude Code 建立 user-scope MCP registration。
 - 將同一份 ATB skill 安裝到 `%USERPROFILE%\.agents\skills\agent-terminal-bridge` 與 `%USERPROFILE%\.claude\skills\agent-terminal-bridge`，供 Codex 與 Claude Code 的所有 workspace 使用。
 - skill 描述包含 `ATB` 觸發詞；使用者提到「透過 ATB」時，Agent 應透過 Agent Terminal Bridge 收取 output 或送出受核准政策控制的 input。
 - skill 更新使用 staging 與 backup；若安裝失敗會還原原本版本。
 - 安裝前驗證 PowerShell Shell Integration 所需的 persistent Execution Policy；需要時會先詢問是否將 `CurrentUser` 設為 `RemoteSigned`。
 - 使用者拒絕、群組政策阻擋、設定驗證失敗或後續安裝失敗時會中止；後續步驟失敗時也會還原由本次安裝變更的 Execution Policy。
 - 自動化執行可傳入 `-AcceptExecutionPolicyChange`，明確同意必要的 `CurrentUser` 變更。
+- 如需只安裝 Extension 與 fallback skill，可執行 `install.cmd -FileOnly`，不安裝或修改 MCP。
 - 若 Codex 或 Claude Code 沒有立即顯示 skill，重新啟動對應 Agent。
 
 打包流程會先執行完整 `npm run check`；檢查失敗時不會產生 release bundle。
@@ -114,6 +126,8 @@ Linux bundle 包含相同 VSIX 與 ATB skill，建立方式：
 npm ci
 npm run package:linux
 ```
+
+此命令可直接在 Windows 或 Linux 執行。Windows cross-build 會下載固定版本且驗證 SHA-256 的官方 Linux x64 Node.js runtime，再產生 standalone ELF；Windows 只能驗證 ELF／SEA／archive 結構，實際啟動與 installer integration test 仍應在 Linux 主機執行。
 
 輸出位於 `release/agent-terminal-bridge-<version>-linux.tar.gz`，旁邊會產生 SHA-256 檔案。安裝時不需要 Node.js 或 root 權限：
 
@@ -130,6 +144,8 @@ cd agent-terminal-bridge-<version>-linux
 ```
 
 Linux 安裝器會將 skill 安裝到 `~/.agents/skills/agent-terminal-bridge` 與 `~/.claude/skills/agent-terminal-bridge`，並使用和 Windows 相同的 staging、backup 與 rollback 規則。找不到 VS Code CLI、VSIX 安裝失敗或 skill staging 不完整時會回復原有 skill。
+
+預設也會安裝 `~/.agent-terminal-bridge/bin/atb-mcp`，並對偵測到的 Codex／Claude Code 建立 user-scope registration。若只要 file fallback，使用 `./install.sh --file-only`。
 
 ## 快速發版
 
@@ -162,6 +178,7 @@ npm run release:major
 ```text
 .agent-terminal/
   README.md
+  runtime.json
   sessions.json
   output/
     <terminalId>.json

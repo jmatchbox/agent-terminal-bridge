@@ -15,6 +15,7 @@ import { isSafeRequestId, type TerminalInputResponse } from "./requestProtocol";
 import type {
   OutputDocument,
   OutputSnapshot,
+  RuntimeDocument,
   SessionMetadata,
   SessionsDocument,
 } from "./types";
@@ -43,6 +44,15 @@ ${outputNotice}
 - Do not commit this directory.
 - Output files are removed when capture is disabled or a terminal closes.
 - In a multi-root workspace, this directory belongs to the first workspace folder.
+- runtime.json reports Extension instance identity, request-watcher readiness, and heartbeat.
+
+## MCP adapter
+
+Prefer the local Agent Terminal Bridge MCP tools when they are registered. The adapter
+validates runtime.json freshness, session identity, request limits, and atomic publication.
+MCP request creation is still only a proposal; Extension confirmation remains authoritative.
+If MCP health reports a stale or unavailable watcher, reload the VS Code window instead of
+falling back to another request path.
 
 ## Terminal input request protocol
 
@@ -74,6 +84,9 @@ Rules:
 - Multiline text cannot use Paste Only.
 - Secret-like or forbidden control-character input is rejected by default.
 - Request lifetime cannot exceed the configured expireSeconds limit.
+- If approval remains unanswered until expiresAt, the Extension writes an expired response and sends no text.
+- Completed request and response pairs remain as bounded history; they are pruned together after the configured limit.
+- Read-only auto-approval is disabled when shell integration is unavailable, a command is active, or the terminal title resembles an interactive REPL.
 - Temporary files are ignored. Verify the final requests/<requestId>.json exists before waiting.
 - Poll responses in foreground checks of at most 30 seconds; repeat short checks until expiresAt.
 - Wait for .agent-terminal/responses/<requestId>.json before continuing.
@@ -86,6 +99,8 @@ export class WorkspaceBridge {
   private readonly outputPath: string;
   private readonly requestsPath: string;
   private readonly responsesPath: string;
+  private readonly extensionInstanceId = randomUUID();
+  private readonly startedAt = new Date().toISOString();
   private readonly sessions = new Map<string, SessionMetadata>();
   private readonly outputSequences = new Map<string, number>();
   private readonly pendingOutputs = new Map<string, PendingOutput>();
@@ -126,6 +141,7 @@ export class WorkspaceBridge {
     await this.removeAllOutputFiles();
     await Promise.all([
       this.writeSessions(),
+      this.writeRuntimeStatus(false),
       this.writeRuntimeReadme(
         path.join(this.bridgePath, "README.md"),
         createBridgeReadme(this.persistOutput),
@@ -163,6 +179,17 @@ export class WorkspaceBridge {
   public writeResponse(response: TerminalInputResponse): Promise<void> {
     this.assertSafeRequestId(response.requestId);
     return this.atomicWriteJson(this.getResponseFilePath(response.requestId), response);
+  }
+
+  public writeRuntimeStatus(requestWatcherReady: boolean): Promise<void> {
+    const document: RuntimeDocument = {
+      version: 1,
+      extensionInstanceId: this.extensionInstanceId,
+      startedAt: this.startedAt,
+      lastHeartbeatAt: new Date().toISOString(),
+      requestWatcherReady,
+    };
+    return this.atomicWriteJson(path.join(this.bridgePath, 'runtime.json'), document);
   }
 
   public async cleanupCompletedRequestHistory(historyLimit: number): Promise<void> {

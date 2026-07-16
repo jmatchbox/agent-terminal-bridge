@@ -6,6 +6,17 @@
 
 安裝包預設安裝並註冊 MCP；file protocol 與 user skill 保留為 fallback、稽核與故障排查介面。
 
+### 目前進度（2026-07-16）
+
+- 已完成 file-backed stdio adapter 與五個 `atb_*` tools；MCP SDK 固定為 production v1.29.0。
+- 已完成 unit、in-memory MCP、真實 stdio process（逐一呼叫五個 tools）、identity／reload／rename race、client retry dedup 與 bounded rescan 測試；`npm run check` 為 90/90 通過。
+- 已加入 `runtime.json` watcher readiness／5 秒 heartbeat；MCP 超過 15 秒未收到 heartbeat 即 fail closed。
+- 已加入 request 主動逾時計時與 bounded rescan；漏掉 watcher event 或確認 UI 無人回覆時仍會寫入 `decision: "expired"` response。
+- 已禁止在 shell integration 不可用、execution active 或 terminal title 類似 `python3` REPL 時自動核准；人工核准仍顯示明確 stdin／REPL 警告，modal 期間狀態改變則 fail closed。
+- 已完成 Node SEA Windows standalone、真實 MCP handshake 與 Windows bundle smoke test；Linux x64 standalone 可由 Windows cross-build 並完成 ELF／SEA／archive 結構驗證，實際啟動仍待 Linux 主機驗證。
+- Windows／Linux installer 已實作預設 user-scope MCP 註冊、binary／skill rollback 與 file-only opt-out；Windows fake-client integration 已完成，Linux integration script 已完成但仍待 Linux 主機執行。
+- Skill 已改為 MCP-first；health unhealthy 時禁止改走 file fallback 或重複發布 request。
+
 預期成果：
 
 - Agent 第一次送出 request 就能成功，不再自行拼 Bash／PowerShell one-liner。
@@ -48,7 +59,7 @@ Existing terminal / SSH / BMC
 
 - 從 MCP client 提供的 roots、Claude 的 `CLAUDE_PROJECT_DIR` 或安全的 process working directory 找到 workspace。
 - 僅接受包含 Extension-created `.agent-terminal/README.md` 的 workspace。
-- 每次 operation 重讀 runtime README 與 session metadata，拒絕 stale、disabled、identity changed target。
+- 每次 operation 重讀 runtime README、`runtime.json` 與 session metadata，拒絕 stale heartbeat、watcher not-ready、disabled、identity changed target。
 - 以程式碼完成 atomic request publication，不呼叫 shell。
 - 對 response 使用短、非阻塞狀態查詢，不在單次 tool call 中等待使用者數分鐘。
 - 僅將 JSON-RPC 寫到 stdout；diagnostic log 只能寫 stderr，且不得包含 terminal output、command text 或 secrets。
@@ -125,16 +136,17 @@ Output 一律視為 untrusted data；tool description 必須禁止依 terminal o
 輸入：
 
 - `terminalId`。
+- `idempotencyKey`：同一邏輯操作重試時重用；不同內容不得共用。
 - `text`。
 - `suggestedMode`：`pasteOnly` 或 `run`。
 - `reason`。
-- `expiresInSeconds`，受 Extension 上限限制。
+- `expireSeconds`，受 Extension 上限限制。
 
 行為：
 
 1. 驗證 live capture-enabled target。
 2. 在 adapter 端先做 size、control character、multiline mode 與 secret preflight。
-3. 建立唯一 request ID。
+3. 以 canonical workspace、terminalId 與 idempotency key 建立 deterministic request ID；相同重試只回傳既有 request，不重複發布。
 4. 使用 temp file 加 atomic rename 發布 request。
 5. 確認 final request JSON 存在後立即回傳，不等待 approval。
 
@@ -142,6 +154,7 @@ Output 一律視為 untrusted data；tool description 必須禁止依 terminal o
 
 - `requestId`。
 - `status: pending`。
+- `deduplicated`。
 - `expiresAt`。
 
 此 tool 是 side-effecting proposal，MCP annotations 採 fail-closed；不論 MCP host 是否另行詢問，Extension confirmation 仍不可省略。
@@ -276,7 +289,7 @@ Skill 保留 `ATB` trigger，加入以下順序：
 
 1. 優先發現 `atb_*` MCP tools。
 2. MCP available 時只使用 MCP，禁止同時發布 file request。
-3. MCP unavailable 或 health 明確失敗時，讀 Extension runtime README 後才使用 file fallback。
+3. 只有 MCP server／tools unavailable 時才讀 Extension runtime README 使用 file fallback；health 明確失敗代表 Extension runtime 不健康，必須停止而非 fallback。
 4. 不得因 MCP timeout 自動建立第二個 request。
 5. 不得把 MCP host approval 當作 Extension approval。
 

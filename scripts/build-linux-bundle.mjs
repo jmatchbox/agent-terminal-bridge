@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmod,
-  copyFile,
   cp,
   mkdir,
   readFile,
@@ -13,6 +12,8 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+
+import { prepareLinuxNodeRuntime } from "./prepare-linux-node.mjs";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, "..");
@@ -109,7 +110,9 @@ async function createTarGzip(sourceDirectory, rootName) {
         await appendDirectory(filePath, entryArchivePath);
       } else if (entry.isFile()) {
         const content = await readFile(filePath);
-        const mode = entry.name === "install.sh" ? 0o755 : 0o644;
+        const executable = entry.name === "install.sh" ||
+          entryArchivePath.endsWith("/mcp/atb-mcp");
+        const mode = executable ? 0o755 : 0o644;
         blocks.push(
           createTarHeader(entryArchivePath, content.length, mode, "0", modifiedAt),
           content,
@@ -152,8 +155,25 @@ run(process.execPath, [
 ]);
 
 const installerPath = path.join(bundleDirectory, "install.sh");
-await copyFile(path.join(repositoryRoot, "installer", "install.sh"), installerPath);
+const installerContent = await readFile(
+  path.join(repositoryRoot, "installer", "install.sh"),
+  "utf8",
+);
+await writeFile(installerPath, installerContent.replace(/\r\n?/gu, "\n"), "utf8");
 await chmod(installerPath, 0o755);
+const mcpRoot = path.join(bundleDirectory, "mcp");
+await mkdir(mcpRoot, { recursive: true });
+const linuxNodeExecutable = process.platform === "linux"
+  ? process.execPath
+  : await prepareLinuxNodeRuntime();
+run(process.execPath, [
+  path.join(repositoryRoot, "scripts", "build-mcp-standalone.mjs"),
+  "--target-platform",
+  "linux",
+  "--node-executable",
+  linuxNodeExecutable,
+  path.join(mcpRoot, "atb-mcp"),
+]);
 const skillRoot = path.join(bundleDirectory, "skill");
 await mkdir(skillRoot, { recursive: true });
 await cp(

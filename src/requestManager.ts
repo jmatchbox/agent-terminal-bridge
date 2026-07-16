@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 
 import { ApprovalController } from "./approval";
+import { isAutoApprovalShellStateSafe } from './approvalModel';
 import {
   DEFAULT_READ_ONLY_COMMAND_PATTERNS,
   evaluateApprovalPolicy,
@@ -24,6 +25,7 @@ export class RequestManager implements vscode.Disposable {
   private watcher: RequestWatcher<TerminalRequestTarget> | undefined;
   private approval: ApprovalController | undefined;
   private running = false;
+  private heartbeat: NodeJS.Timeout | undefined;
 
   public constructor(
     private readonly bridge: WorkspaceBridge,
@@ -72,6 +74,18 @@ export class RequestManager implements vscode.Disposable {
       (error) => this.logError(error),
     );
     await this.watcher.start();
+    await this.bridge.writeRuntimeStatus(true);
+    this.heartbeat = setInterval(() => {
+      void this.bridge.writeRuntimeStatus(true).catch((error: unknown) => {
+        this.output.appendLine(
+          JSON.stringify({
+            event: 'runtime-heartbeat-error',
+            message: error instanceof Error ? error.message : String(error),
+            timestamp: new Date().toISOString(),
+          }),
+        );
+      });
+    }, 5000);
     this.output.appendLine(
       JSON.stringify({
         event: "request-watcher-ready",
@@ -82,6 +96,11 @@ export class RequestManager implements vscode.Disposable {
 
   public dispose(): void {
     this.running = false;
+    if (this.heartbeat !== undefined) {
+      clearInterval(this.heartbeat);
+      this.heartbeat = undefined;
+    }
+    void this.bridge.writeRuntimeStatus(false).catch(() => undefined);
     this.watcher?.dispose();
     this.watcher = undefined;
     this.approval?.dispose();
@@ -109,7 +128,7 @@ export class RequestManager implements vscode.Disposable {
       request.text,
       this.getApprovalPolicy(),
     );
-    if (!assessment.autoApprove) {
+    if (!assessment.autoApprove || !isAutoApprovalShellStateSafe(target)) {
       return approval.requestApproval(request, target);
     }
     this.output.appendLine(

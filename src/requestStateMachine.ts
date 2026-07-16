@@ -128,9 +128,9 @@ export class RequestStateMachine<TTarget> {
         );
         return;
       }
-      let decision: ApprovalDecision;
+      let decision: ApprovalDecision | 'expired';
       try {
-        decision = await this.dependencies.requestApproval(request, target);
+        decision = await this.requestApprovalBeforeExpiry(request, target);
       } catch (error: unknown) {
         this.dependencies.onError?.(error);
         await this.finalize(
@@ -139,6 +139,10 @@ export class RequestStateMachine<TTarget> {
           "invalid",
           "The approval interface failed. No terminal input was sent.",
         );
+        return;
+      }
+      if (decision === 'expired') {
+        await this.finalize(request.requestId, request.terminalId, 'expired');
         return;
       }
       if (this.isExpired(request)) {
@@ -169,6 +173,30 @@ export class RequestStateMachine<TTarget> {
 
   private isExpired(request: TerminalInputRequest): boolean {
     return this.now().getTime() >= Date.parse(request.expiresAt);
+  }
+
+  private async requestApprovalBeforeExpiry(
+    request: TerminalInputRequest,
+    target: TTarget,
+  ): Promise<ApprovalDecision | 'expired'> {
+    const remainingMs = Date.parse(request.expiresAt) - this.now().getTime();
+    if (remainingMs <= 0) {
+      return 'expired';
+    }
+    let timeout: NodeJS.Timeout | undefined;
+    const expiry = new Promise<'expired'>((resolve) => {
+      timeout = setTimeout(() => resolve('expired'), remainingMs);
+    });
+    try {
+      return await Promise.race([
+        this.dependencies.requestApproval(request, target),
+        expiry,
+      ]);
+    } finally {
+      if (timeout !== undefined) {
+        clearTimeout(timeout);
+      }
+    }
   }
 
   private async finalize(

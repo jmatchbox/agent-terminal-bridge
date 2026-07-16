@@ -227,7 +227,12 @@ export class CaptureManager implements vscode.Disposable {
   ): boolean {
     const session = this.sessions.get(target.terminal);
     return (
-      session !== undefined && this.isActiveRequestSession(session, terminalId)
+      session !== undefined &&
+      this.isActiveRequestSession(session, terminalId) &&
+      session.identity.terminal.name === target.terminalTitle &&
+      (session.identity.terminal.shellIntegration !== undefined) ===
+        target.shellIntegrationAvailable &&
+      (session.activeReaders > 0) === target.shellExecutionActive
     );
   }
 

@@ -6,6 +6,7 @@
 .vscode/**
 debug.log
 docs/**
+build/**
 dist/test/**
 installer/**
 release/**
