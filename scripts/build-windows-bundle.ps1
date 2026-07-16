@@ -38,6 +38,22 @@ function Assert-BundleOutputPath {
   }
 }
 
+function Get-Sha256Hash {
+  param([string]$Path)
+
+  $stream = [System.IO.File]::OpenRead($Path)
+  try {
+    $algorithm = [System.Security.Cryptography.SHA256]::Create()
+    try {
+      return ([System.BitConverter]::ToString($algorithm.ComputeHash($stream))).Replace("-", "").ToLowerInvariant()
+    } finally {
+      $algorithm.Dispose()
+    }
+  } finally {
+    $stream.Dispose()
+  }
+}
+
 foreach ($path in @($bundleDirectory, $zipPath, $hashPath)) {
   Assert-BundleOutputPath -Path $path
   if (Test-Path -LiteralPath $path) {
@@ -65,7 +81,7 @@ New-Item -ItemType Directory -Force -Path $skillDestinationRoot | Out-Null
 Copy-Item -LiteralPath (Join-Path $repoRoot "skills\agent-terminal-bridge") -Destination $skillDestinationRoot -Recurse
 
 Compress-Archive -Path (Join-Path $bundleDirectory "*") -DestinationPath $zipPath -CompressionLevel Optimal
-$hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$hash = Get-Sha256Hash -Path $zipPath
 Set-Content -LiteralPath $hashPath -Value "$hash  $([System.IO.Path]::GetFileName($zipPath))" -Encoding ascii
 
 Write-Host ""

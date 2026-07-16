@@ -73,7 +73,17 @@ jobs:
           }
 
           $expectedHash = ((Get-Content -LiteralPath $hashFile -Raw).Trim() -split '\s+')[0]
-          $actualHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $stream = [System.IO.File]::OpenRead($zip)
+          try {
+            $algorithm = [System.Security.Cryptography.SHA256]::Create()
+            try {
+              $actualHash = ([System.BitConverter]::ToString($algorithm.ComputeHash($stream))).Replace("-", "").ToLowerInvariant()
+            } finally {
+              $algorithm.Dispose()
+            }
+          } finally {
+            $stream.Dispose()
+          }
           if ($expectedHash -ne $actualHash) {
             throw "Bundle SHA-256 verification failed."
           }
