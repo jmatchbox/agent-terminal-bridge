@@ -6,9 +6,7 @@
 
 1. 讀取使用者指定 Terminal 的近期輸出。
 2. 提議向指定 Terminal 輸入文字或指令。
-3. 在任何實際輸入前，讓使用者看見目標與完整內容並確認。
-4. 利用 VS Code 語言服務追蹤程式碼的 definition、references 與 call hierarchy。
-5. 後續可整合 VS Code Debug API，提供執行期 call stack 與目前停止位置。
+3. 在任何實際輸入前，由逐筆確認或使用者預先設定的嚴格唯讀政策授權。
 
 本專案暫名為 `Agent Terminal Bridge`。
 
@@ -16,13 +14,13 @@
 
 - 預設唯讀。
 - Terminal 必須由使用者明確啟用 capture，不能暗中監看全部 Terminal。
-- 讀取輸出不要求逐次確認；寫入一律要求逐次確認。
+- 讀取輸出不要求逐次確認；寫入預設要求逐次確認。
 - 寫入預設為「貼入但不送出 Enter」。
 - Agent 不得直接選擇目前焦點 Terminal；所有操作使用固定 `terminalId`。
-- Terminal output 一律視為 untrusted input：遠端主機的輸出可能包含誘導 Agent 的內容（prompt injection）。這是「強制 modal 確認、不提供 Always Allow」的核心理由，後續版本不得為了方便弱化此機制。
+- Terminal output 一律視為 untrusted input：遠端主機的輸出可能包含誘導 Agent 的內容（prompt injection）。Agent 不得從 output 或 request 內容自行取得授權；只有 Extension modal 或使用者在 Settings 設定的本機唯讀白名單可以授權。
 - 第一版只使用 VS Code stable API，不依賴 proposed API。
 - 第一版避免 `node-pty`、ConPTY native module 與自製 terminal emulator。
-- 所有危險判斷只是提示，不是安全邊界；真正的安全邊界是使用者確認。
+- 一般風險提示分類器不是「安全指令」證明。唯讀自動核准必須同時通過完整白名單比對、shell 組合語法 veto、內建風險 veto 與使用者額外危險 pattern；任何不確定狀態都回到使用者確認。
 
 ## 3. MVP 範圍
 
@@ -39,12 +37,11 @@
 - 每個 session 維護固定容量的 ring buffer，預設最近 2,000 行。
 - 將 Agent 可讀資料寫入 workspace 內的 `.agent-terminal/`。
 - Agent 能提出 terminal input request。
-- 擴充套件偵測 request 後顯示確認視窗。
+- 擴充套件偵測 request 後套用核准政策；預設顯示確認視窗。
 - 確認視窗提供：
   - `Paste Only`：貼入但不送 Enter。
   - `Run`：貼入並送 Enter。
   - `Reject`：拒絕。
-- 實作靜態 code trace：definition 與 references。
 - 提供清楚的狀態列，顯示目前 capture 是否啟用。
 
 ### 3.2 暫不處理
@@ -53,8 +50,7 @@
 - 完整 tmux 相容性。
 - 關閉 VS Code 後仍存活的 terminal session。
 - 自動輸入密碼、token、private key 或其他 secret。
-- 無人確認的 terminal 寫入。
-- 完整 runtime tracing、ETM、perf、ftrace 或硬體 trace。
+- 唯讀白名單以外的無人確認 terminal 寫入。
 - 跨電腦共享 terminal session。
 - 互動式 TUI 程式（vim、htop、進度條等）的輸出還原：ConPTY 與 PSReadLine 會產生大量 cursor 移動與整行重繪，stripAnsi 之後仍是重複錯亂的行。擷取結果只對 line-oriented 輸出有意義，TUI 程式明確不在支援範圍，不視為 bug。
 
@@ -110,8 +106,6 @@ flowchart TD
     A --> Q["Input Request"]
     Q --> P["Approval Dialog"]
     P -->|Paste or Run| T
-    L["VS Code Language Services"] --> X["Code Trace Service"]
-    X --> F
 ```
 
 ### 5.1 Extension 內部模組
@@ -120,14 +114,18 @@ flowchart TD
 src/
   extension.ts
   terminalRegistry.ts
-  terminalCapture.ts
+  captureManager.ts
   ringBuffer.ts
   ansi.ts
   workspaceBridge.ts
   requestWatcher.ts
+  requestManager.ts
+  requestProtocol.ts
+  requestStateMachine.ts
   approval.ts
+  approvalModel.ts
+  requestPreviewProvider.ts
   riskClassifier.ts
-  codeTrace.ts
   types.ts
 ```
 
@@ -136,7 +134,7 @@ src/
 - `terminalRegistry.ts`
   - 管理 VS Code `Terminal` 與自訂 `terminalId` 的對應。
   - Terminal 關閉後使 ID 失效，禁止誤送到新 Terminal。
-- `terminalCapture.ts`
+- `captureManager.ts`
   - 訂閱 shell execution start/end event。
   - 立刻呼叫 `execution.read()`。
   - 將 chunk 交給 ANSI parser 與 ring buffer。
@@ -160,9 +158,6 @@ src/
   - 使用者按下核准時若 request 已過 `expiresAt`，作廢並回 `expired`。
 - `riskClassifier.ts`
   - 對高風險字串增加警示，不自行決定允許。
-- `codeTrace.ts`
-  - 呼叫 VS Code definition/reference provider。
-  - 將 Location 結果正規化成 Agent 容易使用的 JSON。
 
 ## 6. Workspace Bridge
 
@@ -171,7 +166,6 @@ src/
 - Codex、Copilot 或其他能存取 workspace 的 Agent 都能讀。
 - 不需要先綁定某一種 Agent API。
 - 容易觀察與除錯。
-- 後續可在不更動核心 capture 邏輯的情況下，換成 MCP 或 Language Model Tool。
 
 建議資料夾：
 
@@ -260,6 +254,8 @@ src/
 }
 ```
 
+若 request schema 無法提供可信的 `terminalId`，`invalid` response 的 `terminalId` 必須為 `null`，不得偽造 identity。
+
 允許的 `decision`：
 
 - `pasteOnly`
@@ -277,7 +273,9 @@ src/
    - `terminalId` 仍對應原本 Terminal。
    - request 尚未過期。
    - `text` 長度與行數在限制內。
-3. Extension 顯示 modal：
+3. Extension 套用核准政策：
+   - 預設 `always`：顯示 modal。
+   - `readOnlyAutoApprove`：只有完整指令符合唯讀白名單、沒有 shell 組合語法、沒有內建或自訂危險命中時，才以 request 的 `suggestedMode` 自動核准；其他 request 顯示 modal。
 
 ```text
 Agent requests terminal input
@@ -291,7 +289,7 @@ Command:
 systemctl status mctpd
 ```
 
-4. 使用者選擇：
+4. 若顯示 modal，使用者選擇：
    - Paste Only → `terminal.sendText(text, false)`
    - Run → `terminal.sendText(text, true)`
    - Reject → 不寫入 Terminal
@@ -301,8 +299,10 @@ systemctl status mctpd
 ### 7.1 強制規則
 
 - **多行內容禁止 Paste Only**：`terminal.sendText(text, false)` 只是不補最後一個換行，`text` 內嵌的 `\n` 在多數 shell（bash、遠端 SSH session）會被當成 Enter，前面的行會直接執行。VS Code `sendText` 沒有 bracketed paste 保護。因此含換行的 request 一律不提供 `Paste Only` 選項，只能 `Run`（醒目警告）或 `Reject`。
-- 第一版不提供 `Always Allow`。
-- 即使外部 Agent framework 已經核准，Extension modal 仍必須顯示。
+- 不提供由 Agent 或單筆 request 觸發的 `Always Allow`。
+- 外部 Agent framework 的核准不取代 Extension 核准政策；在 `always` 模式仍必須顯示 modal。
+- `readOnlyAutoApprove` 必須由使用者在 VS Code Settings 主動開啟，Agent 不得透過 request 選擇模式或修改白名單。
+- shell 管線、重導向、多指令、換行、command substitution、內建高風險命中、自訂危險命中、未知指令或無效 regex 一律顯示 modal。
 - 多行指令完整呈現，不得折疊或只顯示第一行。
 - `Run` 按鈕在多行內容下使用更明顯的警告樣式。
 - Terminal 已關閉、重建或 ID 不符時，request 必須失敗。
@@ -334,77 +334,13 @@ git reset --hard
 注意：
 
 - Pattern 必須使用 word boundary 比對，避免 `grep kill`、`ls firmware` 這類子字串誤報。
-- Pattern 只用來顯示警告，不能當成完整 security policy。
+- 一般 risk pattern 只用來顯示警告或否決自動核准，不能單獨證明指令安全。
 - `echo xxx | sh`、shell expansion、alias、script 內容都可能繞過字串判斷。
-- 使用者仍需看到完整內容並確認。
+- `always` 模式由使用者看到完整內容並確認；自動模式只接受使用者預先授權的完整唯讀白名單。
 - 疑似密碼、access token、private key 的 request 預設拒絕。
 - Secret 防護只涵蓋「輸入側」；「輸出側」的 secrets（terminal 印出的 token、env 內容）無法自動偵測，依靠 §6 的落地警告與清除機制。
 
-## 9. 靜態 Code Trace
-
-### 9.1 MVP 工具
-
-#### `traceDefinition`
-
-輸入：
-
-```json
-{
-  "file": "/absolute/path/to/file.c",
-  "line": 120,
-  "character": 8
-}
-```
-
-輸出：
-
-```json
-{
-  "locations": [
-    {
-      "file": "/absolute/path/to/definition.c",
-      "line": 42,
-      "character": 0
-    }
-  ]
-}
-```
-
-實作可使用 VS Code definition provider command。
-
-#### `traceReferences`
-
-輸入與 definition 相同，輸出為 reference locations。
-
-### 9.2 第二階段
-
-- Incoming calls。
-- Outgoing calls。
-- Type definition。
-- Implementation。
-- Hover information。
-- Document symbols 與 workspace symbols。
-- 將結果建立成有限深度的 call graph。
-
-### 9.3 限制
-
-- 結果品質取決於目前語言擴充套件與 Language Server。
-- C/C++ 專案若 compile commands、include path 或 defines 不正確，結果可能不完整。
-- 必須限制遞迴深度與節點數，避免 call graph 爆炸。
-
-## 10. Runtime Debug 整合（第二階段）
-
-可透過 VS Code Debug API 與 Debug Adapter Protocol 取得：
-
-- active debug session。
-- 目前 focused thread／stack frame。
-- breakpoints。
-- debugger start/stop event。
-- DAP request/response/custom event。
-
-本功能不等同於硬體 instruction trace。Cortex-Debug、GDB、OpenOCD 能提供多少資料，取決於 debug adapter 與 target 狀態。
-
-## 11. VS Code Commands
+## 9. VS Code Commands
 
 建議 contribution commands：
 
@@ -419,7 +355,7 @@ Agent Terminal: Open Bridge Directory
 Agent Terminal: Run Self Test
 ```
 
-## 12. Settings
+## 10. Settings
 
 ```json
 {
@@ -430,13 +366,19 @@ Agent Terminal: Run Self Test
   "agentTerminal.requests.maxCharacters": 8192,
   "agentTerminal.requests.maxLines": 50,
   "agentTerminal.requests.expireSeconds": 300,
-  "agentTerminal.requests.defaultMode": "pasteOnly",
   "agentTerminal.requests.historyLimit": 20,
+  "agentTerminal.approval.mode": "always",
+  "agentTerminal.approval.readOnlyCommandPatterns": [
+    "git\\s+(?:status|diff|log|show)(?:\\s+[^;&|<>\\r\\n]+)?"
+  ],
+  "agentTerminal.approval.additionalDangerousCommandPatterns": [],
   "agentTerminal.security.rejectSecretLikeInput": true
 }
 ```
 
-## 13. 建議實作順序
+`capture.persistToWorkspace=false` 只停用 captured output JSON；session metadata、request 與 response 仍需保留在 workspace bridge，否則 Extension-owned approval 無法運作。`requests.expireSeconds` 是 request lifetime 的強制上限，不是只供 Agent 參考的建議值。`readOnlyCommandPatterns` 是完整指令、不分大小寫的 regex；自訂白名單等同持久授權，必須保持狹窄。`additionalDangerousCommandPatterns` 只能增加確認要求，不能移除內建 veto。
+
+## 11. 建議實作順序
 
 ### Phase 0 — Spike
 
@@ -462,7 +404,7 @@ Agent Terminal: Run Self Test
 - `sessions.json` 與 output JSON。
 - Status bar 與基本命令。
 
-### Phase 2 — Confirmed Input
+### Phase 1.5 — Request State Machine
 
 - Request schema 與 watcher。
 - Terminal identity validation。
@@ -470,25 +412,29 @@ Agent Terminal: Run Self Test
 - Paste Only／Run／Reject。
 - Response JSON。
 - Expiry 與 duplicate request protection。
+- Immutable snapshot 與 serial queue。
+- Exactly-once protection within the live terminal identity lifetime。
 
-### Phase 3 — Static Code Trace
+### Phase 2 — Confirmed Input Hardening
 
-- Definition。
-- References。
-- 統一 Location JSON schema。
-- Call hierarchy 可用性研究。
+- 長內容 read-only preview。
+- 完整 input validation 與 risk/secret classifier hardening。
+- Shell state 對抗測試。
+- Modal 顯示期間的 identity、reload 與 active-terminal race hardening。
+- History、crash recovery 與 accessibility polish。
 
-### Phase 4 — Agent-native Integration
+### Phase 3 — Release Hardening
 
-完成檔案橋接並驗證需求後，再選擇：
+- 建立 Extension Host integration tests，覆蓋 activation、commands、reload 與 request modal 邊界。
+- 完成 PowerShell、WSL、互動式 SSH 與 shell integration unavailable 的人工環境矩陣。
+- 以鍵盤操作與螢幕閱讀器檢查確認 UI、read-only preview 與安全警告。
+- 確認 README、隱私警告、已知限制與手動測試步驟和實際行為一致。
+- 執行乾淨安裝、完整 `npm run check`、Extension 打包與安裝 smoke test。
+- MVP 在 Gate 3 通過後結束；後續新產品能力必須另立規格，不再加入本 roadmap。
 
-- VS Code Language Model Tool：適合 VS Code 內建 Agent workflow。
-- MCP server：適合 Codex、其他 IDE 與跨環境重用。
-- 兩者共用相同 core service，避免重寫 terminal 與 trace 邏輯。
+## 12. 測試
 
-## 14. 測試
-
-### 14.1 Unit tests
+### 12.1 Unit tests
 
 - Ring buffer 正確截斷舊資料。
 - Chunk 跨行組合。
@@ -505,7 +451,7 @@ Agent Terminal: Run Self Test
 - Output 寫入 debounce 行為。
 - Request／response 歷史檔案保留上限。
 
-### 14.2 Manual tests
+### 12.2 Manual tests
 
 1. 啟動 PowerShell Terminal，啟用 capture，執行 `echo TEST_123`。
 2. 確認 Agent 能從 output JSON 讀到 `TEST_123`。
@@ -519,44 +465,25 @@ Agent Terminal: Run Self Test
 10. 對 cmd.exe（無 shell integration）啟用 capture，確認立即警告而非靜默失敗。
 11. Reload window 後確認所有 session 標記 stale、舊 `terminalId` 的 request 失敗，重新 enable 可恢復。
 12. 執行 `env` 等含敏感資訊指令後停用 capture，確認對應 output 檔已刪除。
+13. 以鍵盤與螢幕閱讀器檢視長內容 read-only preview，確認 identity、shell-state 警告、完整 snapshot 與動作按鈕可辨識。
+14. 建立並安裝發佈套件，重跑 capture、request approval、cleanup 與 reload smoke test。
 
-## 15. 完成條件
+## 13. 完成條件
 
 MVP 完成需同時滿足：
 
 - Agent 能讀到使用者啟用 capture 後的 Terminal output。
 - PowerShell 或 WSL 中至少一種互動式 SSH 可穩定 capture。
-- Agent 無法在沒有使用者 modal 確認的情況下輸入 Terminal。
+- Agent 無法自行繞過 Extension 核准政策；預設需 modal，僅使用者預先設定的嚴格唯讀白名單可自動核准。
 - Paste Only 是預設操作，且多行內容不提供 Paste Only。
 - 不會因 Terminal 重建而誤送到同名的新 Terminal。
 - Window reload 後舊 session 一律失效，不會誤綁定到持久化的 terminal。
 - 在指令執行中途啟用 capture、或 shell integration 不可用時，使用者會收到明確警告，不會靜默失敗。
 - Terminal log 不會被 Git 追蹤，且停用 capture 後對應 output 檔會被刪除。
-- Definition 與 References 至少支援目前安裝 Language Server 能處理的 C/C++ 專案。
+- 完整自動化檢查、Extension Host E2E、必測環境矩陣與打包 smoke test 全部通過。
+- README、隱私警告、已知限制與實際 UI 行為一致。
 
-## 16. 建議給 VS Code Agent 的第一個 Prompt
-
-```text
-請閱讀 agent-terminal-bridge-spec.md。
-
-先只實作 Phase 0 spike，不要直接完成整個專案：
-1. 建立最小可執行的 VS Code extension。
-2. 只使用 stable VS Code API。
-3. 監聽 window.onDidStartTerminalShellExecution。
-4. 在事件發生後立即呼叫 execution.read()。
-5. 將 raw chunks 與去除 ANSI 後的文字輸出到獨立 Output Channel。
-6. 提供一個 Enable Capture for Active Terminal 命令。
-7. 加入最小 README，說明如何用 Extension Development Host 測試。
-
-先檢查本機 VS Code 與 Node.js 版本，再設定 package.json 的 engines.vscode。
-不要加入 node-pty、MCP、Language Model Tool 或 Debug API。
-完成後執行編譯與 lint，列出手動驗證 PowerShell、WSL、互動式 SSH 的步驟。
-如果 stable API 無法取得互動式 SSH 的持續輸出，停止並清楚回報限制，不要自行改用 proposed API。
-```
-
-## 17. 參考資料
+## 14. 參考資料
 
 - VS Code Terminal API：<https://code.visualstudio.com/api/references/vscode-api#TerminalShellExecution>
-- VS Code Language Model Tool API：<https://code.visualstudio.com/api/extension-guides/ai/tools>
-- VS Code Debugger Extension：<https://code.visualstudio.com/api/extension-guides/debugger-extension>
-- VS Code AI Extensibility：<https://code.visualstudio.com/api/extension-guides/ai/ai-extensibility-overview>
+- VS Code Extension Testing：<https://code.visualstudio.com/api/working-with-extensions/testing-extension>

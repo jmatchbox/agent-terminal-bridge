@@ -1,0 +1,185 @@
+{
+  "name": "agent-terminal-bridge",
+  "displayName": "Agent Terminal Bridge",
+  "description": "A consent-based bridge between VS Code terminals and coding agents.",
+  "version": "0.2.3",
+  "private": true,
+  "publisher": "jmatchbox0406",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.128.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:agentTerminal.enableCapture",
+    "onCommand:agentTerminal.disableCapture",
+    "onCommand:agentTerminal.renameSession",
+    "onCommand:agentTerminal.clearCapturedOutput",
+    "onCommand:agentTerminal.openBridgeDirectory",
+    "onCommand:agentTerminal.showRawOutput",
+    "onCommand:agentTerminal.showSanitizedOutput",
+    "onStartupFinished"
+  ],
+  "main": "./dist/src/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "agentTerminal.enableCapture",
+        "title": "Agent Terminal Bridge: Enable Capture for Active Terminal"
+      },
+      {
+        "command": "agentTerminal.disableCapture",
+        "title": "Agent Terminal Bridge: Disable Capture for Active Terminal"
+      },
+      {
+        "command": "agentTerminal.renameSession",
+        "title": "Agent Terminal Bridge: Rename Active Session"
+      },
+      {
+        "command": "agentTerminal.clearCapturedOutput",
+        "title": "Agent Terminal Bridge: Clear Captured Output"
+      },
+      {
+        "command": "agentTerminal.openBridgeDirectory",
+        "title": "Agent Terminal Bridge: Open Bridge Directory"
+      },
+      {
+        "command": "agentTerminal.showRawOutput",
+        "title": "Agent Terminal Bridge: Show Raw Capture Output"
+      },
+      {
+        "command": "agentTerminal.showSanitizedOutput",
+        "title": "Agent Terminal Bridge: Show Sanitized Capture Output"
+      }
+    ],
+    "configuration": {
+      "title": "Agent Terminal Bridge",
+      "properties": {
+        "agentTerminal.capture.maxLines": {
+          "type": "number",
+          "default": 2000,
+          "minimum": 1,
+          "description": "Maximum number of recent terminal output lines retained per session."
+        },
+        "agentTerminal.capture.persistToWorkspace": {
+          "type": "boolean",
+          "default": true,
+          "description": "Persist captured output under .agent-terminal in the first workspace folder."
+        },
+        "agentTerminal.capture.stripAnsi": {
+          "type": "boolean",
+          "default": true,
+          "description": "Remove ANSI control sequences before publishing Agent-readable output."
+        },
+        "agentTerminal.capture.writeDebounceMs": {
+          "type": "number",
+          "default": 300,
+          "minimum": 0,
+          "description": "Delay used to combine burst output before atomically publishing JSON."
+        },
+        "agentTerminal.capture.shellIntegrationTimeoutMs": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 1000,
+          "description": "How long capture waits for terminal shell integration before reporting it unavailable."
+        },
+        "agentTerminal.requests.maxCharacters": {
+          "type": "number",
+          "default": 8192,
+          "minimum": 1,
+          "description": "Maximum number of characters accepted in one terminal input request."
+        },
+        "agentTerminal.requests.maxLines": {
+          "type": "number",
+          "default": 50,
+          "minimum": 1,
+          "description": "Maximum number of lines accepted in one terminal input request."
+        },
+        "agentTerminal.requests.expireSeconds": {
+          "type": "number",
+          "default": 300,
+          "minimum": 1,
+          "description": "Maximum allowed lifetime in seconds for an Agent-created terminal input request."
+        },
+        "agentTerminal.requests.historyLimit": {
+          "type": "number",
+          "default": 20,
+          "minimum": 1,
+          "description": "Maximum number of completed request and response pairs retained."
+        },
+        "agentTerminal.approval.mode": {
+          "type": "string",
+          "enum": [
+            "always",
+            "readOnlyAutoApprove"
+          ],
+          "enumDescriptions": [
+            "Require Extension confirmation for every valid terminal input request.",
+            "Automatically approve only complete commands that match the read-only allowlist and pass all safety vetoes."
+          ],
+          "default": "always",
+          "description": "Controls when terminal input requests require interactive confirmation."
+        },
+        "agentTerminal.approval.readOnlyCommandPatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "(?:pwd|whoami|hostname|date|uptime|id|uname|Get-Date|Get-Location)",
+            "(?:ls|dir|ps|Get-ChildItem|Get-Process)(?:\\s+[^;&|<>\\r\\n]+)?",
+            "git\\s+(?:status|diff|log|show)(?:\\s+[^;&|<>\\r\\n]+)?",
+            "git\\s+branch\\s+--show-current",
+            "systemctl\\s+status(?:\\s+[^;&|<>\\r\\n]+)?",
+            "(?:echo|printf|Write-Output)(?:\\s+[^;&|<>\\r\\n]+)?"
+          ],
+          "description": "Case-insensitive regular expressions for complete commands eligible for automatic approval in readOnlyAutoApprove mode. Invalid patterns fail closed."
+        },
+        "agentTerminal.approval.additionalDangerousCommandPatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Case-insensitive regular expressions for environment-specific commands that must always require confirmation. These supplement non-removable built-in safety vetoes."
+        },
+        "agentTerminal.security.rejectSecretLikeInput": {
+          "type": "boolean",
+          "default": true,
+          "description": "Reject terminal input requests that appear to contain passwords, tokens, API keys, or private keys."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run check",
+    "package:vsix": "vsce package --skip-license --no-dependencies",
+    "package:bundle": "npm run package:windows",
+    "package:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-bundle.ps1",
+    "package:linux": "node scripts/build-linux-bundle.mjs",
+    "release:dry-run": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Bump patch -DryRun",
+    "release:patch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Bump patch",
+    "release:minor": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Bump minor",
+    "release:major": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -Bump major",
+    "compile": "tsc -p tsconfig.json",
+    "watch": "tsc -w -p tsconfig.json",
+    "lint": "eslint src test",
+    "test": "npm run compile && node --test dist/test/*.test.js",
+    "check": "npm run compile && npm run lint && npm test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jmatchbox0406/agent-terminal-bridge.git"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.13.3",
+    "@types/vscode": "^1.125.0",
+    "@vscode/vsce": "^3.9.2",
+    "eslint": "^10.7.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.64.0"
+  }
+}
