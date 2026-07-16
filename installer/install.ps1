@@ -1,9 +1,15 @@
 [CmdletBinding()]
 param(
+  [switch]$AcceptExecutionPolicyChange,
   [string]$CodeCommand = ""
 )
 
 Set-StrictMode -Version Latest
+$executionPolicyHelper = Join-Path $PSScriptRoot 'execution-policy.ps1'
+if (-not (Test-Path -LiteralPath $executionPolicyHelper -PathType Leaf)) {
+  throw 'The bundled Execution Policy helper is missing.'
+}
+. $executionPolicyHelper
 $ErrorActionPreference = "Stop"
 
 function Resolve-CodeCommand {
@@ -86,6 +92,8 @@ if (-not $userProfile) {
 }
 
 $transactionId = [guid]::NewGuid().ToString("D")
+$code = Resolve-CodeCommand -RequestedCommand $CodeCommand
+
 $skillInstallations = @(
   [pscustomobject]@{
     Label = "Codex user skill"
@@ -112,10 +120,15 @@ foreach ($installation in $skillInstallations) {
   Assert-SafeTransientPath -Path $installation.Backup -ExpectedParent $installation.Root
 }
 
+$policyChange = $null
 try {
+  $policyChange = Enable-AtbShellIntegrationExecutionPolicy -AcceptChange:$AcceptExecutionPolicyChange
+
   foreach ($installation in $skillInstallations) {
     New-Item -ItemType Directory -Force -Path $installation.Root | Out-Null
     Copy-Item -LiteralPath $skillSource -Destination $installation.Staging -Recurse
+    Get-ChildItem -LiteralPath (Join-Path $installation.Staging 'scripts') -Filter '*.ps1' -File |
+      Unblock-File
 
     if (-not (Test-Path -LiteralPath (Join-Path $installation.Staging "SKILL.md") -PathType Leaf)) {
       throw "$($installation.Label) staging validation failed."
@@ -130,7 +143,6 @@ try {
     $installation.Activated = $true
   }
 
-  $code = Resolve-CodeCommand -RequestedCommand $CodeCommand
   Write-Host "Installing VS Code extension from $($vsixFiles[0].Name)..."
   & $code --install-extension $vsixFiles[0].FullName --force
   if ($LASTEXITCODE -ne 0) {
@@ -162,6 +174,14 @@ try {
 
     if (Test-Path -LiteralPath $installation.Staging) {
       Remove-SafeTransientPath -Path $installation.Staging -ExpectedParent $installation.Root
+    }
+  }
+
+  if ($null -ne $policyChange -and $policyChange.Changed) {
+    try {
+      Restore-AtbCurrentUserExecutionPolicy -PreviousPolicy $policyChange.PreviousCurrentUserPolicy
+    } catch {
+      Write-Warning ('Execution Policy rollback failed: {0}' -f $_.Exception.Message)
     }
   }
 

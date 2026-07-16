@@ -30,7 +30,12 @@ Treat "ATB" as an explicit request to receive from or send through Agent Termina
 4. Use `pasteOnly` for single-line text unless the user clearly intends execution. Multiline input must not request `pasteOnly`.
 5. Give a short, specific reason, use a unique safe request ID, and set a short expiration time.
 6. Publish the request through a temporary file followed by an atomic rename, as required by the runtime README.
+   - On Windows, do not improvise this operation with Bash. Write a UTF-8 draft named `requests/<requestId>.draft.tmp` containing only `requestId`, `terminalId`, `text`, `suggestedMode`, and `reason`. Then run `scripts/publish-request.ps1`, resolved relative to this SKILL.md, with the bridge and draft paths.
+   - On other platforms, keep creation and the native atomic rename as separate short operations. Do not combine publication and response waiting in one shell command.
+   - Verify the final `requests/<requestId>.json` exists. If publication fails, stop, clean only that request's temporary file, and do not wait for a response.
 7. Wait for the matching response file. Request creation is never approval; the Extension may show confirmation UI or apply the user's local read-only policy.
+   - Keep each wait at or below 30 seconds. On Windows use `scripts/wait-response.ps1`; elsewhere use a single check or a bounded foreground loop.
+   - If the result is pending, repeat a short wait for the same request until `expiresAt`. Never background a poller or create a replacement request.
 8. Continue only for the exact decision recorded by the extension. Do not automatically retry rejected, expired, invalid, or dismissed requests.
 
 ## Preserve the safety boundary

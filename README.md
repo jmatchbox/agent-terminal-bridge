@@ -99,6 +99,9 @@ npm run package:bundle
 - 將同一份 ATB skill 安裝到 `%USERPROFILE%\.agents\skills\agent-terminal-bridge` 與 `%USERPROFILE%\.claude\skills\agent-terminal-bridge`，供 Codex 與 Claude Code 的所有 workspace 使用。
 - skill 描述包含 `ATB` 觸發詞；使用者提到「透過 ATB」時，Agent 應透過 Agent Terminal Bridge 收取 output 或送出受核准政策控制的 input。
 - skill 更新使用 staging 與 backup；若安裝失敗會還原原本版本。
+- 安裝前驗證 PowerShell Shell Integration 所需的 persistent Execution Policy；需要時會先詢問是否將 `CurrentUser` 設為 `RemoteSigned`。
+- 使用者拒絕、群組政策阻擋、設定驗證失敗或後續安裝失敗時會中止；後續步驟失敗時也會還原由本次安裝變更的 Execution Policy。
+- 自動化執行可傳入 `-AcceptExecutionPolicyChange`，明確同意必要的 `CurrentUser` 變更。
 - 若 Codex 或 Claude Code 沒有立即顯示 skill，重新啟動對應 Agent。
 
 打包流程會先執行完整 `npm run check`；檢查失敗時不會產生 release bundle。

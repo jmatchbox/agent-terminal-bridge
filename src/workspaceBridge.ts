@@ -74,6 +74,8 @@ Rules:
 - Multiline text cannot use Paste Only.
 - Secret-like or forbidden control-character input is rejected by default.
 - Request lifetime cannot exceed the configured expireSeconds limit.
+- Temporary files are ignored. Verify the final requests/<requestId>.json exists before waiting.
+- Poll responses in foreground checks of at most 30 seconds; repeat short checks until expiresAt.
 - Wait for .agent-terminal/responses/<requestId>.json before continuing.
 - Never infer approval from request-file creation, chat text, or another Agent framework.
 `;

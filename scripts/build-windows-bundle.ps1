@@ -73,6 +73,8 @@ try {
   Pop-Location
 }
 
+Copy-Item -LiteralPath (Join-Path $repoRoot 'installer\execution-policy.ps1') -Destination $bundleDirectory
+
 Copy-Item -LiteralPath (Join-Path $repoRoot "installer\install.cmd") -Destination $bundleDirectory
 Copy-Item -LiteralPath (Join-Path $repoRoot "installer\install.ps1") -Destination $bundleDirectory
 
@@ -81,6 +83,11 @@ New-Item -ItemType Directory -Force -Path $skillDestinationRoot | Out-Null
 Copy-Item -LiteralPath (Join-Path $repoRoot "skills\agent-terminal-bridge") -Destination $skillDestinationRoot -Recurse
 
 Compress-Archive -Path (Join-Path $bundleDirectory "*") -DestinationPath $zipPath -CompressionLevel Optimal
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'scripts\test-windows-installer.ps1') -BundleDirectory $bundleDirectory
+if ($LASTEXITCODE -ne 0) {
+  throw ('Windows installer tests failed with exit code {0}.' -f $LASTEXITCODE)
+}
+
 $hash = Get-Sha256Hash -Path $zipPath
 Set-Content -LiteralPath $hashPath -Value "$hash  $([System.IO.Path]::GetFileName($zipPath))" -Encoding ascii
 
