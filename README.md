@@ -103,6 +103,31 @@ npm run package:bundle
 
 打包流程會先執行完整 `npm run check`；檢查失敗時不會產生 release bundle。
 
+## Linux 一鍵安裝包
+
+Linux bundle 包含相同 VSIX 與 ATB skill，建立方式：
+
+```bash
+npm ci
+npm run package:linux
+```
+
+輸出位於 `release/agent-terminal-bridge-<version>-linux.tar.gz`，旁邊會產生 SHA-256 檔案。安裝時不需要 Node.js 或 root 權限：
+
+```bash
+tar -xzf agent-terminal-bridge-<version>-linux.tar.gz
+cd agent-terminal-bridge-<version>-linux
+./install.sh
+```
+
+安裝器預設使用 `code` CLI；VS Code Insiders 或其他相容 CLI 可指定：
+
+```bash
+./install.sh --code-command code-insiders
+```
+
+Linux 安裝器會將 skill 安裝到 `~/.agents/skills/agent-terminal-bridge` 與 `~/.claude/skills/agent-terminal-bridge`，並使用和 Windows 相同的 staging、backup 與 rollback 規則。找不到 VS Code CLI、VSIX 安裝失敗或 skill staging 不完整時會回復原有 skill。
+
 ## 快速發版
 
 合併到 `main` 且 worktree 乾淨後，patch release 只需：
@@ -115,8 +140,9 @@ npm run release:patch
 
 1. 驗證 tag 與 `package.json` 版本一致。
 2. 執行 `npm ci` 與完整打包檢查。
-3. 產生 VSIX、Windows 一鍵安裝 ZIP 與 SHA-256。
-4. 建立 GitHub Release；若 release 已存在則覆蓋更新 assets。
+3. Windows runner 產生 VSIX、Windows ZIP 與 SHA-256。
+4. Ubuntu runner 產生 Linux tar.gz、驗證 executable bit，並在隔離的 `HOME` 測試安裝與 rollback。
+5. 兩個平台都成功後建立 GitHub Release；若 release 已存在則覆蓋更新五個 assets。
 
 其他版本與預檢命令：
 

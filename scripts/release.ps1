@@ -121,7 +121,7 @@ try {
 
   Write-Host ""
   Write-Host "Release $tag was pushed successfully." -ForegroundColor Green
-  Write-Host "GitHub Actions will build and publish the Windows installer bundle."
+  Write-Host "GitHub Actions will build and publish the Windows and Linux installer bundles."
 } finally {
   Pop-Location
 }
