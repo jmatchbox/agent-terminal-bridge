@@ -37,6 +37,14 @@ describe("StreamingLineParser", () => {
     ]);
   });
 
+  it("preserves a trailing carriage return as overwrite state across executions", () => {
+    const parser = new StreamingLineParser();
+    parser.push("Done\r\r");
+    assert.equal(parser.finish().partialLine, "Done");
+    const nextExecution = parser.push("npm test\n");
+    assert.deepEqual(nextExecution.lines, ["npm test"]);
+  });
+
   it("preserves empty lines consistently", () => {
     const parser = new StreamingLineParser();
     assert.deepEqual(parser.push("\n\n").lines, ["", ""]);

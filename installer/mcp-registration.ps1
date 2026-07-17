@@ -6,21 +6,67 @@ function Invoke-AtbMcpRegistrationProbe {
     [Parameter(Mandatory = $true)][object[]]$Arguments
   )
 
-  $previousErrorActionPreference = $ErrorActionPreference
+  $probeId = [guid]::NewGuid().ToString('D')
+  $tempRoot = [System.IO.Path]::GetTempPath()
+  $stdoutPath = Join-Path $tempRoot "atb-mcp-probe-$probeId.stdout"
+  $stderrPath = Join-Path $tempRoot "atb-mcp-probe-$probeId.stderr"
+  $ErrorActionPreference = 'Continue'
   try {
     # A missing registration is an expected non-zero result. Windows PowerShell
     # otherwise promotes native stderr to a terminating NativeCommandError when
     # the installer uses ErrorActionPreference=Stop.
-    $ErrorActionPreference = 'Continue'
-    $output = @(& $Command @Arguments 2>&1)
+    & $Command @Arguments 1> $stdoutPath 2> $stderrPath
     $exitCode = $LASTEXITCODE
     return [pscustomobject]@{
       ExitCode = $exitCode
-      Output = $output
+      StandardOutput = @(Get-Content -LiteralPath $stdoutPath -ErrorAction SilentlyContinue)
+      StandardError = @(Get-Content -LiteralPath $stderrPath -ErrorAction SilentlyContinue)
     }
   } finally {
-    $ErrorActionPreference = $previousErrorActionPreference
+    Remove-Item -LiteralPath $stdoutPath, $stderrPath -Force -ErrorAction SilentlyContinue
   }
+}
+
+function Test-AtbMissingMcpRegistration {
+  param(
+    [Parameter(Mandatory = $true)][object]$Probe
+  )
+
+  if ($Probe.ExitCode -eq 0) {
+    return $false
+  }
+  $combined = (@($Probe.StandardOutput) + @($Probe.StandardError)) -join "`n"
+  $serverName = [regex]::Escape('agent-terminal-bridge')
+  return $combined -match "(?i)\bno\s+MCP\s+server\b[^\r\n]*$serverName" -or
+    $combined -match "(?i)\bMCP\s+server\b[^\r\n]*$serverName[^\r\n]*\b(not found|does not exist|not configured)\b"
+}
+
+function Assert-AtbMcpProbeResult {
+  param(
+    [Parameter(Mandatory = $true)][object]$Probe,
+    [Parameter(Mandatory = $true)][string]$Label
+  )
+
+  if ($Probe.ExitCode -eq 0 -or (Test-AtbMissingMcpRegistration -Probe $Probe)) {
+    return
+  }
+  $detail = (@($Probe.StandardError) + @($Probe.StandardOutput)) -join ' '
+  if (-not $detail) {
+    $detail = 'No diagnostic output was returned.'
+  }
+  throw "$Label MCP registration could not be checked (exit code $($Probe.ExitCode)): $detail"
+}
+
+function Test-AtbOutputContainsExecutablePath {
+  param(
+    [Parameter(Mandatory = $true)][string]$Output,
+    [Parameter(Mandatory = $true)][string]$ExecutablePath
+  )
+
+  return $Output.IndexOf(
+    $ExecutablePath,
+    [System.StringComparison]::OrdinalIgnoreCase
+  ) -ge 0
 }
 
 function Get-AtbMcpRegistrationPlans {
@@ -33,7 +79,8 @@ function Get-AtbMcpRegistrationPlans {
     $probe = Invoke-AtbMcpRegistrationProbe `
       -Command $codex.Source `
       -Arguments @('mcp', 'get', 'agent-terminal-bridge', '--json')
-    $output = @($probe.Output)
+    Assert-AtbMcpProbeResult -Probe $probe -Label 'Codex'
+    $output = @($probe.StandardOutput)
     $exists = $probe.ExitCode -eq 0
     if ($exists) {
       try {
@@ -66,9 +113,12 @@ function Get-AtbMcpRegistrationPlans {
     $probe = Invoke-AtbMcpRegistrationProbe `
       -Command $claude.Source `
       -Arguments @('mcp', 'get', 'agent-terminal-bridge')
-    $output = @($probe.Output)
+    Assert-AtbMcpProbeResult -Probe $probe -Label 'Claude Code'
+    $output = @($probe.StandardOutput)
     $exists = $probe.ExitCode -eq 0
-    if ($exists -and ($output -join "`n") -notlike "*$ExecutablePath*") {
+    if ($exists -and -not (Test-AtbOutputContainsExecutablePath `
+        -Output ($output -join "`n") `
+        -ExecutablePath $ExecutablePath)) {
       throw 'Claude Code already has a different agent-terminal-bridge MCP registration.'
     }
     $plans += [pscustomobject]@{
@@ -102,10 +152,10 @@ function Install-AtbMcpRegistrations {
     Write-Host "Registering $($plan.Label)..."
     & $plan.Command @($plan.AddArguments)
     $registrationExitCode = $LASTEXITCODE
-    $plan.Created = $true
     if ($registrationExitCode -ne 0) {
       throw "$($plan.Label) registration failed with exit code $registrationExitCode."
     }
+    $plan.Created = $true
   }
 }
 

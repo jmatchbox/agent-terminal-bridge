@@ -81,7 +81,7 @@ describe('MCP bridge client', () => {
 
       const output = await client.readOutput({ workspaceRoot: root, terminalId });
       assert.equal(output.requestWatcherHealthy, false);
-      assert.match(output.requestWatcherMessage ?? '', /captured output remains readable/u);
+      assert.match(output.requestWatcherMessage ?? '', /stale snapshot/u);
       assert.deepEqual(output.lines, ['long build still running']);
 
       await assert.rejects(
@@ -95,6 +95,42 @@ describe('MCP bridge client', () => {
         }),
         /heartbeat is stale/u,
       );
+    });
+  });
+
+  it('reads an authoritative final request status while the watcher is stale', async () => {
+    await withRuntime(async ({ root, bridge }) => {
+      const client = new AtbBridgeClient();
+      const proposed = await client.proposeInput({
+        workspaceRoot: root,
+        idempotencyKey: 'stale-final-status',
+        terminalId,
+        text: 'git status --short',
+        suggestedMode: 'run',
+        reason: 'Verify that a recorded final status remains readable.',
+        expireSeconds: 60,
+      });
+      await bridge.writeResponse({
+        version: 1,
+        requestId: proposed.requestId,
+        terminalId,
+        decision: 'run',
+        completedAt: '2026-07-16T01:02:00.000Z',
+        message: 'Executed through the Extension.',
+      });
+      const runtimePath = path.join(root, '.agent-terminal', 'runtime.json');
+      const runtime = JSON.parse(await readFile(runtimePath, 'utf8')) as Record<string, unknown>;
+      runtime.lastHeartbeatAt = '2020-01-01T00:00:00.000Z';
+      await writeFile(runtimePath, `${JSON.stringify(runtime, null, 2)}\n`, 'utf8');
+
+      const completed = await client.getRequestStatus({
+        workspaceRoot: root,
+        requestId: proposed.requestId,
+      });
+      assert.equal(completed.requestWatcherHealthy, false);
+      assert.match(completed.requestWatcherMessage ?? '', /stale snapshot/u);
+      assert.equal(completed.status, 'run');
+      assert.equal(completed.message, 'Executed through the Extension.');
     });
   });
 

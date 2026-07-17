@@ -52,7 +52,6 @@ export class StreamingLineParser {
   }
 
   public finish(): LineParserResult {
-    this.pendingCarriageReturn = false;
     return {
       lines: [],
       partialLine: this.currentLine,

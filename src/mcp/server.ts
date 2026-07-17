@@ -33,6 +33,11 @@ const sessionSchema = z.object({
   createdAt: z.string(),
   lastOutputAt: z.string().nullable(),
 });
+const requestWatcherStatusSchema = {
+  requestWatcherHealthy: z.boolean(),
+  requestWatcherMessage: z.string().nullable(),
+  lastHeartbeatAt: z.string(),
+};
 
 export function createAtbMcpServer(
   bridge: AtbBridgeClient = new AtbBridgeClient(),
@@ -78,9 +83,7 @@ export function createAtbMcpServer(
       inputSchema: { workspaceRoot: workspaceRootSchema },
       outputSchema: {
         workspaceRoot: z.string(),
-        requestWatcherHealthy: z.boolean(),
-        requestWatcherMessage: z.string().nullable(),
-        lastHeartbeatAt: z.string(),
+        ...requestWatcherStatusSchema,
         sessions: z.array(sessionSchema),
       },
       annotations: {
@@ -107,9 +110,7 @@ export function createAtbMcpServer(
       },
       outputSchema: {
         workspaceRoot: z.string(),
-        requestWatcherHealthy: z.boolean(),
-        requestWatcherMessage: z.string().nullable(),
-        lastHeartbeatAt: z.string(),
+        ...requestWatcherStatusSchema,
         terminalId: z.string(),
         sequence: z.number().int().nonnegative(),
         capturedAt: z.string(),
@@ -191,13 +192,14 @@ export function createAtbMcpServer(
     {
       title: 'Get terminal input request status',
       description:
-        'Read the authoritative Extension-owned response for a previously proposed request. Pending never implies approval. A final pasteOnly or run may appear without a modal when the user configured readOnlyAutoApprove.',
+        'Read the authoritative Extension-owned response for a previously proposed request, even when the request watcher is stale. Pending never implies approval. A final pasteOnly or run may appear without a modal when the user configured readOnlyAutoApprove.',
       inputSchema: {
         workspaceRoot: workspaceRootSchema,
         requestId: z.string().min(1),
       },
       outputSchema: {
         workspaceRoot: z.string(),
+        ...requestWatcherStatusSchema,
         requestId: z.string(),
         terminalId: z.string().nullable(),
         status: z.enum(['pending', 'pasteOnly', 'run', 'rejected', 'expired', 'invalid']),

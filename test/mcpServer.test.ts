@@ -35,6 +35,13 @@ describe('MCP server contract', () => {
       const status = result.tools.find((tool) => tool.name === 'atb_get_request_status');
       assert.match(status?.description ?? '', /authoritative/u);
       assert.match(status?.description ?? '', /without a modal/u);
+      assert.match(status?.description ?? '', /watcher is stale/u);
+      const statusOutput = status?.outputSchema as {
+        properties?: Record<string, unknown>;
+      } | undefined;
+      assert.ok(statusOutput?.properties?.requestWatcherHealthy);
+      assert.ok(statusOutput?.properties?.requestWatcherMessage);
+      assert.ok(statusOutput?.properties?.lastHeartbeatAt);
     } finally {
       await client.close();
       await server.close();

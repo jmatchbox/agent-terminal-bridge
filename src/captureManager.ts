@@ -321,7 +321,11 @@ export class CaptureManager implements vscode.Disposable {
       // short commands cannot finish before capture is attached.
       stream = event.execution.read();
     } catch (error: unknown) {
-      this.handleReaderFailure(session, error);
+      this.handleReaderFailure(
+        session,
+        event.execution.commandLine.value,
+        error,
+      );
       return;
     }
     void this.syncSession(session);
@@ -489,9 +493,14 @@ export class CaptureManager implements vscode.Disposable {
     );
   }
 
-  private handleReaderFailure(session: CaptureSession, error: unknown): void {
+  private handleReaderFailure(
+    session: CaptureSession,
+    command: string,
+    error: unknown,
+  ): void {
     session.activeReaders = Math.max(0, session.activeReaders - 1);
     session.state = session.activeReaders === 0 ? "armed" : "capturing";
+    this.appendLifecycleRecord("execution-start", session, command);
     this.logError("execution-read-start-failed", session, error);
     void this.syncSession(session);
     this.updateStatusBar();

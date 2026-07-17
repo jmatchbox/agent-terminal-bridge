@@ -64,11 +64,14 @@ export interface HealthResult {
   readonly message: string;
 }
 
-export interface ListSessionsResult {
-  readonly workspaceRoot: string;
+export interface RequestWatcherStatusFields {
   readonly requestWatcherHealthy: boolean;
   readonly requestWatcherMessage: string | null;
   readonly lastHeartbeatAt: string;
+}
+
+export interface ListSessionsResult extends RequestWatcherStatusFields {
+  readonly workspaceRoot: string;
   readonly sessions: readonly SessionMetadata[];
 }
 
@@ -78,11 +81,8 @@ export interface ReadOutputInput extends WorkspaceArgument {
   readonly maxLines?: number;
 }
 
-export interface ReadOutputResult {
+export interface ReadOutputResult extends RequestWatcherStatusFields {
   readonly workspaceRoot: string;
-  readonly requestWatcherHealthy: boolean;
-  readonly requestWatcherMessage: string | null;
-  readonly lastHeartbeatAt: string;
   readonly terminalId: string;
   readonly sequence: number;
   readonly capturedAt: string;
@@ -115,7 +115,7 @@ export interface RequestStatusInput extends WorkspaceArgument {
   readonly requestId: string;
 }
 
-export interface RequestStatusResult {
+export interface RequestStatusResult extends RequestWatcherStatusFields {
   readonly workspaceRoot: string;
   readonly requestId: string;
   readonly terminalId: string | null;
@@ -141,6 +141,16 @@ interface RequestWatcherObservation {
   readonly ready: boolean;
   readonly lastHeartbeatAt: string;
   readonly message: string | null;
+}
+
+function requestWatcherStatus(
+  watcher: RequestWatcherObservation,
+): RequestWatcherStatusFields {
+  return {
+    requestWatcherHealthy: watcher.healthy,
+    requestWatcherMessage: watcher.message,
+    lastHeartbeatAt: watcher.lastHeartbeatAt,
+  };
 }
 
 export class AtbBridgeClient {
@@ -190,9 +200,7 @@ export class AtbBridgeClient {
     ]);
     return {
       workspaceRoot: runtime.workspaceRoot,
-      requestWatcherHealthy: watcher.healthy,
-      requestWatcherMessage: watcher.message,
-      lastHeartbeatAt: watcher.lastHeartbeatAt,
+      ...requestWatcherStatus(watcher),
       sessions: document.sessions,
     };
   }
@@ -221,9 +229,7 @@ export class AtbBridgeClient {
     const lines = sourceLines.slice(Math.max(0, sourceLines.length - maxLines));
     return {
       workspaceRoot: runtime.workspaceRoot,
-      requestWatcherHealthy: watcher.healthy,
-      requestWatcherMessage: watcher.message,
-      lastHeartbeatAt: watcher.lastHeartbeatAt,
+      ...requestWatcherStatus(watcher),
       terminalId: document.terminalId,
       sequence: document.sequence,
       capturedAt: document.capturedAt,
@@ -241,6 +247,9 @@ export class AtbBridgeClient {
     if (countLines(input.text) > 1 && input.suggestedMode === 'pasteOnly') {
       throw new Error('Multiline terminal input must use suggestedMode run.');
     }
+    if (!/^[A-Za-z0-9_-]{1,64}$/u.test(input.idempotencyKey)) {
+      throw new Error('idempotencyKey must contain 1-64 letters, digits, underscores, or hyphens.');
+    }
     const expireSeconds = normalizeInteger(
       input.expireSeconds ?? DEFAULT_EXPIRE_SECONDS,
       1,
@@ -248,13 +257,12 @@ export class AtbBridgeClient {
       'expireSeconds',
     );
     const runtime = await this.resolveRuntime(input.workspaceRoot);
-    await this.requireLiveRequestWatcher(runtime);
-    const initialSessions = await this.readSessions(runtime);
+    const [, initialSessions] = await Promise.all([
+      this.requireLiveRequestWatcher(runtime),
+      this.readSessions(runtime),
+    ]);
     this.requireLiveSession(initialSessions, input.terminalId);
 
-    if (!/^[A-Za-z0-9_-]{1,64}$/u.test(input.idempotencyKey)) {
-      throw new Error('idempotencyKey must contain 1-64 letters, digits, underscores, or hyphens.');
-    }
     const requestId = createMcpRequestId(
       runtime.workspaceRoot,
       input.terminalId,
@@ -327,11 +335,14 @@ export class AtbBridgeClient {
       throw new Error('requestId is invalid.');
     }
     const runtime = await this.resolveRuntime(input.workspaceRoot);
-    await this.requireLiveRequestWatcher(runtime);
     const requestPath = path.join(runtime.requestsPath, `${input.requestId}.json`);
     const responsePath = path.join(runtime.responsesPath, `${input.requestId}.json`);
-    const request = await this.readRequestIfPresent(requestPath, input.requestId);
-    const response = await this.readResponseIfPresent(responsePath, input.requestId);
+    const [watcher, request, response] = await Promise.all([
+      this.observeRequestWatcher(runtime),
+      this.readRequestIfPresent(requestPath, input.requestId),
+      this.readResponseIfPresent(responsePath, input.requestId),
+    ]);
+    const watcherStatus = requestWatcherStatus(watcher);
     if (request === undefined && response === undefined) {
       throw new Error('Request was not found.');
     }
@@ -341,6 +352,7 @@ export class AtbBridgeClient {
       }
       return {
         workspaceRoot: runtime.workspaceRoot,
+        ...watcherStatus,
         requestId: input.requestId,
         terminalId: response.terminalId,
         status: response.decision,
@@ -353,6 +365,7 @@ export class AtbBridgeClient {
     const expiresAt = request?.expiresAt ?? null;
     return {
       workspaceRoot: runtime.workspaceRoot,
+      ...watcherStatus,
       requestId: input.requestId,
       terminalId: request?.terminalId ?? null,
       status: 'pending',
@@ -434,7 +447,9 @@ export class AtbBridgeClient {
         healthy: false,
         ready: false,
         lastHeartbeatAt: status.lastHeartbeatAt,
-        message: 'Extension request watcher is not ready. New terminal input is blocked.',
+        message:
+          'Extension request watcher is not ready. New terminal input is blocked; ' +
+          'captured output may be a stale snapshot.',
       };
     }
     const heartbeatAge = Date.now() - Date.parse(status.lastHeartbeatAt);
@@ -445,7 +460,7 @@ export class AtbBridgeClient {
         lastHeartbeatAt: status.lastHeartbeatAt,
         message:
           `Extension request watcher heartbeat is stale (age ${heartbeatAge} ms). ` +
-          'New terminal input is blocked; captured output remains readable.',
+          'New terminal input is blocked; captured output may be a stale snapshot.',
       };
     }
     return {

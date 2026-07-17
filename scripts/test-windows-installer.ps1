@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)]
-  [string]$BundleDirectory
+  [string]$BundleDirectory,
+  [string]$McpRegistrationHelper = ''
 )
 
 Set-StrictMode -Version Latest
@@ -17,7 +18,11 @@ function Assert-Equal {
 
 $bundle = [System.IO.Path]::GetFullPath($BundleDirectory)
 $policyHelper = Join-Path $bundle 'execution-policy.ps1'
-$mcpRegistrationHelper = Join-Path $bundle 'mcp-registration.ps1'
+$mcpRegistrationHelper = if ($McpRegistrationHelper) {
+  [System.IO.Path]::GetFullPath($McpRegistrationHelper)
+} else {
+  Join-Path $bundle 'mcp-registration.ps1'
+}
 $publishHelper = Join-Path $bundle 'skill\agent-terminal-bridge\scripts\publish-request.ps1'
 $waitHelper = Join-Path $bundle 'skill\agent-terminal-bridge\scripts\wait-response.ps1'
 $mcpExecutable = Join-Path $bundle 'mcp\atb-mcp.exe'
@@ -65,14 +70,37 @@ try {
   New-Item -ItemType Directory -Force -Path $fakeBin | Out-Null
   $fakeLog = Join-Path $testRoot 'mcp.log'
   $fakeCodex = Join-Path $fakeBin 'codex.cmd'
+  $fakeCodexLines = @(
+    '@echo off',
+    'rem Regression tripwire: registration discovery must not call the slow mcp list command.',
+    'if "%1"=="mcp" if "%2"=="list" exit /b 99',
+    'if "%1"=="mcp" if "%2"=="get" if "%ATB_FAKE_MCP_MODE%"=="broken-get" goto broken_get',
+    'if "%1"=="mcp" if "%2"=="get" if "%ATB_FAKE_MCP_MODE%"=="existing-with-warning" goto existing_get',
+    'if "%1"=="mcp" if "%2"=="get" goto missing_get',
+    'if "%1"=="mcp" if "%2"=="add" if "%ATB_FAKE_MCP_MODE%"=="add-fail" exit /b 7',
+    ('echo %*>>"{0}"' -f $fakeLog),
+    'exit /b 0',
+    ':broken_get',
+    'echo MCP configuration is unreadable. 1>&2',
+    'exit /b 2',
+    ':existing_get',
+    'echo Update available. 1>&2',
+    'echo {"transport":{"command":"C:\\Users\\test\\.agent-terminal-bridge\\bin\\atb-mcp.exe"}}',
+    'exit /b 0',
+    ':missing_get',
+    "echo Error: No MCP server named 'agent-terminal-bridge' found. 1>&2",
+    'exit /b 1'
+  )
   [System.IO.File]::WriteAllText(
     $fakeCodex,
-    "@echo off`r`nif `%1==mcp if `%2==list exit /b 99`r`nif `%1==mcp if `%2==get (`r`n  echo Error: No MCP server named 'agent-terminal-bridge' found. 1>&2`r`n  exit /b 1`r`n)`r`necho `%*>>`"$fakeLog`"`r`nexit /b 0`r`n",
+    ($fakeCodexLines -join "`r`n") + "`r`n",
     [System.Text.Encoding]::ASCII
   )
   $previousPath = $env:PATH
+  $previousFakeMcpMode = $env:ATB_FAKE_MCP_MODE
   try {
     $env:PATH = $fakeBin
+    $env:ATB_FAKE_MCP_MODE = ''
     $plans = @(Get-AtbMcpRegistrationPlans -ExecutablePath 'C:\Users\test\.agent-terminal-bridge\bin\atb-mcp.exe')
     Assert-Equal 1 $plans.Count 'Exactly one fake MCP client must be detected.'
     Install-AtbMcpRegistrations -Plans $plans
@@ -84,8 +112,51 @@ try {
         $registrationLog -notmatch 'mcp remove agent-terminal-bridge') {
       throw 'MCP add/remove commands were not issued as expected.'
     }
+
+    $env:ATB_FAKE_MCP_MODE = 'existing-with-warning'
+    $existingPlans = @(Get-AtbMcpRegistrationPlans -ExecutablePath 'C:\Users\test\.agent-terminal-bridge\bin\atb-mcp.exe')
+    Assert-Equal $true $existingPlans[0].Existing 'Probe stderr must not corrupt valid Codex JSON stdout.'
+
+    $env:ATB_FAKE_MCP_MODE = 'broken-get'
+    $brokenProbe = Invoke-AtbMcpRegistrationProbe `
+      -Command $fakeCodex `
+      -Arguments @('mcp', 'get', 'agent-terminal-bridge', '--json')
+    Assert-Equal 2 $brokenProbe.ExitCode 'The fake broken probe must return its native exit code.'
+    Assert-Equal $true (
+      ($brokenProbe.StandardError -join "`n") -like '*configuration is unreadable*'
+    ) 'The probe must capture native stderr separately.'
+    $probeFailedClosed = $false
+    $probeFailureMessage = ''
+    try {
+      $null = Get-AtbMcpRegistrationPlans -ExecutablePath 'C:\Users\test\.agent-terminal-bridge\bin\atb-mcp.exe'
+    } catch {
+      $probeFailureMessage = $_.Exception.Message
+      $probeFailedClosed = $probeFailureMessage -like '*could not be checked*'
+    }
+    if (-not $probeFailedClosed) {
+      throw "Unexpected MCP probe failures must fail closed. Observed: $probeFailureMessage"
+    }
+
+    $env:ATB_FAKE_MCP_MODE = ''
+    $failedAddPlans = @(Get-AtbMcpRegistrationPlans -ExecutablePath 'C:\Users\test\.agent-terminal-bridge\bin\atb-mcp.exe')
+    $env:ATB_FAKE_MCP_MODE = 'add-fail'
+    try {
+      Install-AtbMcpRegistrations -Plans $failedAddPlans
+      throw 'A failed MCP add command must terminate installation.'
+    } catch {
+      if ($_.Exception.Message -notlike '*registration failed with exit code 7*') {
+        throw
+      }
+    }
+    Assert-Equal $false $failedAddPlans[0].Created 'A failed add must not be removed as a created registration.'
+
+    $literalPath = 'C:\Users\Test [1]\.agent-terminal-bridge\bin\atb-mcp.exe'
+    Assert-Equal $true (
+      Test-AtbOutputContainsExecutablePath -Output "Command: $literalPath" -ExecutablePath $literalPath
+    ) 'Executable path matching must treat wildcard characters literally.'
   } finally {
     $env:PATH = $previousPath
+    $env:ATB_FAKE_MCP_MODE = $previousFakeMcpMode
   }
 
   $bridge = Join-Path $testRoot '.agent-terminal'
