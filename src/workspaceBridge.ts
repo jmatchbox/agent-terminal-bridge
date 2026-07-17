@@ -106,6 +106,7 @@ export class WorkspaceBridge {
   private readonly pendingOutputs = new Map<string, PendingOutput>();
   private readonly outputWrites = new Map<string, Promise<void>>();
   private sessionsWrite: Promise<void> = Promise.resolve();
+  private runtimeWrite: Promise<void> = Promise.resolve();
 
   public constructor(
     public readonly workspacePath: string,
@@ -182,14 +183,23 @@ export class WorkspaceBridge {
   }
 
   public writeRuntimeStatus(requestWatcherReady: boolean): Promise<void> {
-    const document: RuntimeDocument = {
-      version: 1,
-      extensionInstanceId: this.extensionInstanceId,
-      startedAt: this.startedAt,
-      lastHeartbeatAt: new Date().toISOString(),
-      requestWatcherReady,
-    };
-    return this.atomicWriteJson(path.join(this.bridgePath, 'runtime.json'), document);
+    const operation = this.runtimeWrite
+      .catch(() => undefined)
+      .then(() => {
+        const document: RuntimeDocument = {
+          version: 1,
+          extensionInstanceId: this.extensionInstanceId,
+          startedAt: this.startedAt,
+          lastHeartbeatAt: new Date().toISOString(),
+          requestWatcherReady,
+        };
+        return this.atomicWriteJson(
+          path.join(this.bridgePath, 'runtime.json'),
+          document,
+        );
+      });
+    this.runtimeWrite = operation.catch(() => undefined);
+    return operation;
   }
 
   public async cleanupCompletedRequestHistory(historyLimit: number): Promise<void> {

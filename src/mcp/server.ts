@@ -10,7 +10,7 @@ import {
   type RequestStatusResult,
 } from './bridgeClient';
 
-export const ATB_MCP_VERSION = '0.3.0-dev.1';
+export const ATB_MCP_VERSION = '0.3.0-dev.2';
 
 const workspaceRootSchema = z.string().min(1).optional().describe(
   'Absolute workspace root. Defaults to ATB_WORKSPACE_ROOT, CLAUDE_PROJECT_DIR, or the server working directory.',

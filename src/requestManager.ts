@@ -18,6 +18,7 @@ import {
   type ApprovalDecision,
   RequestStateMachine,
 } from "./requestStateMachine";
+import { LifecycleGuard } from './lifecycleGuard';
 import { RequestWatcher } from "./requestWatcher";
 import { WorkspaceBridge } from "./workspaceBridge";
 
@@ -25,7 +26,9 @@ export class RequestManager implements vscode.Disposable {
   private watcher: RequestWatcher<TerminalRequestTarget> | undefined;
   private approval: ApprovalController | undefined;
   private running = false;
+  private disposed = false;
   private heartbeat: NodeJS.Timeout | undefined;
+  private readonly lifecycle = new LifecycleGuard();
 
   public constructor(
     private readonly bridge: WorkspaceBridge,
@@ -34,16 +37,20 @@ export class RequestManager implements vscode.Disposable {
   ) {}
 
   public async start(): Promise<void> {
-    if (this.watcher !== undefined) {
+    if (this.disposed || this.running || this.watcher !== undefined) {
       return;
     }
+    const generation = this.lifecycle.begin();
     this.running = true;
-    const approval = new ApprovalController();
-    this.approval = approval;
     const historyLimit = vscode.workspace
       .getConfiguration("agentTerminal.requests")
       .get<number>("historyLimit", 20);
     await this.bridge.cleanupCompletedRequestHistory(historyLimit);
+    if (!this.isStartCurrent(generation)) {
+      return;
+    }
+    const approval = new ApprovalController();
+    this.approval = approval;
     const stateMachine = new RequestStateMachine<TerminalRequestTarget>({
       responseExists: (requestId): Promise<boolean> =>
         this.bridge.responseExists(requestId),
@@ -67,15 +74,26 @@ export class RequestManager implements vscode.Disposable {
       completedRequestHistoryLimit: historyLimit,
       onError: (error): void => this.logError(error),
     });
-    this.watcher = new RequestWatcher(
+    const watcher = new RequestWatcher(
       this.bridge.requestsDirectoryPath,
       stateMachine,
       this.getLimits(),
       (error) => this.logError(error),
     );
-    await this.watcher.start();
+    this.watcher = watcher;
+    await watcher.start();
+    if (!this.isStartCurrent(generation)) {
+      watcher.dispose();
+      return;
+    }
     await this.bridge.writeRuntimeStatus(true);
+    if (!this.isStartCurrent(generation)) {
+      return;
+    }
     this.heartbeat = setInterval(() => {
+      if (!this.isStartCurrent(generation)) {
+        return;
+      }
       void this.bridge.writeRuntimeStatus(true).catch((error: unknown) => {
         this.output.appendLine(
           JSON.stringify({
@@ -95,7 +113,12 @@ export class RequestManager implements vscode.Disposable {
   }
 
   public dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
     this.running = false;
+    this.lifecycle.stop();
     if (this.heartbeat !== undefined) {
       clearInterval(this.heartbeat);
       this.heartbeat = undefined;
@@ -105,6 +128,12 @@ export class RequestManager implements vscode.Disposable {
     this.watcher = undefined;
     this.approval?.dispose();
     this.approval = undefined;
+  }
+
+  private isStartCurrent(generation: number): boolean {
+    return !this.disposed &&
+      this.running &&
+      this.lifecycle.isCurrent(generation);
   }
 
   private getLimits(): RequestLimits {

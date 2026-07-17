@@ -6,15 +6,16 @@
 
 安裝包預設安裝並註冊 MCP；file protocol 與 user skill 保留為 fallback、稽核與故障排查介面。
 
-### 目前進度（2026-07-16）
+### 目前進度（2026-07-17）
 
 - 已完成 file-backed stdio adapter 與五個 `atb_*` tools；MCP SDK 固定為 production v1.29.0。
-- 已完成 unit、in-memory MCP、真實 stdio process（逐一呼叫五個 tools）、identity／reload／rename race、client retry dedup 與 bounded rescan 測試；`npm run check` 為 90/90 通過。
-- 已加入 `runtime.json` watcher readiness／5 秒 heartbeat；MCP 超過 15 秒未收到 heartbeat 即 fail closed。
+- 已完成 unit、in-memory MCP、真實 stdio process（逐一呼叫五個 tools）、identity／reload／rename race、client retry dedup 與 bounded rescan 測試；`npm run check` 為 96/96 通過。
+- 已加入 `runtime.json` watcher readiness／5 秒 heartbeat；MCP 超過 15 秒未收到 heartbeat 即 fail closed。Runtime writes 已序列化，dispose 的 `requestWatcherReady: false` 不會被舊 heartbeat 覆蓋。
 - 已加入 request 主動逾時計時與 bounded rescan；漏掉 watcher event 或確認 UI 無人回覆時仍會寫入 `decision: "expired"` response。
+- Bounded rescan 只 emission 新出現的 request filename；retained history 不會每秒重讀／解析，持續 scanner error 在成功恢復前只通報一次，dispose during initial scan 不會留下 interval。
 - 已禁止在 shell integration 不可用、execution active 或 terminal title 類似 `python3` REPL 時自動核准；人工核准仍顯示明確 stdin／REPL 警告，modal 期間狀態改變則 fail closed。
-- 已完成 Node SEA Windows standalone、真實 MCP handshake 與 Windows bundle smoke test；Linux x64 standalone 可由 Windows cross-build 並完成 ELF／SEA／archive 結構驗證，實際啟動仍待 Linux 主機驗證。
-- Windows／Linux installer 已實作預設 user-scope MCP 註冊、binary／skill rollback 與 file-only opt-out；Windows fake-client integration 已完成，Linux integration script 已完成但仍待 Linux 主機執行。
+- 已完成 Node SEA Windows standalone、真實 MCP handshake 與 Windows bundle smoke test；Linux x64 standalone 已由 Ubuntu release runner 完成實際啟動與封裝驗證。
+- Windows／Linux installer 已實作預設 user-scope MCP 註冊、binary／skill rollback 與 file-only opt-out；Windows fake-client 與 Linux installer／rollback integration 均已通過。
 - Skill 已改為 MCP-first；health unhealthy 時禁止改走 file fallback 或重複發布 request。
 
 預期成果：

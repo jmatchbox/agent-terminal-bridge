@@ -2,7 +2,7 @@
   "name": "agent-terminal-bridge",
   "displayName": "Agent Terminal Bridge",
   "description": "A consent-based bridge between VS Code terminals and coding agents.",
-  "version": "0.3.0-dev.1",
+  "version": "0.3.0-dev.2",
   "private": true,
   "publisher": "jmatchbox0406",
   "license": "UNLICENSED",

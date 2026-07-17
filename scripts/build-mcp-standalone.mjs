@@ -98,7 +98,7 @@ if (targetPlatform === process.platform) {
   if (smoke.error !== undefined) {
     throw smoke.error;
   }
-  if (smoke.status !== 0 || !/^agent-terminal-bridge-mcp 0\.3\.0-dev\.1\s*$/u.test(smoke.stdout)) {
+  if (smoke.status !== 0 || !/^agent-terminal-bridge-mcp 0\.3\.0-dev\.2\s*$/u.test(smoke.stdout)) {
     throw new Error(
       `Standalone MCP smoke test failed (${String(smoke.status)}): ${smoke.stderr || smoke.stdout}`,
     );

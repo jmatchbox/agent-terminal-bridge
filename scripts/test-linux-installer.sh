@@ -44,7 +44,7 @@ if [[ ! -x "$mcp_executable" ]]; then
   printf 'Bundled MCP executable is not executable.\n' >&2
   exit 1
 fi
-if [[ "$($mcp_executable --version)" != "agent-terminal-bridge-mcp 0.3.0-dev.1" ]]; then
+if [[ "$($mcp_executable --version)" != "agent-terminal-bridge-mcp 0.3.0-dev.2" ]]; then
   printf 'Bundled MCP version is invalid.\n' >&2
   exit 1
 fi
