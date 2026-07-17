@@ -36,7 +36,7 @@ $mcpVersion = (& $mcpExecutable --version).Trim()
 if ($LASTEXITCODE -ne 0) {
   throw "Bundled MCP executable failed with exit code $LASTEXITCODE."
 }
-Assert-Equal 'agent-terminal-bridge-mcp 0.3.0-dev.2' $mcpVersion 'Bundled MCP version is invalid.'
+Assert-Equal 'agent-terminal-bridge-mcp 0.3.0' $mcpVersion 'Bundled MCP version is invalid.'
 
 . $policyHelper
 . $mcpRegistrationHelper

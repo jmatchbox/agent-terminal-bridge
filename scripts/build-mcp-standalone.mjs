@@ -16,6 +16,13 @@ import { build } from 'esbuild';
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, '..');
+const packageDocument = JSON.parse(
+  await readFile(path.join(repositoryRoot, 'package.json'), 'utf8'),
+);
+const packageVersion = packageDocument.version;
+if (typeof packageVersion !== 'string' || packageVersion.length === 0) {
+  throw new Error('package.json does not contain a valid version.');
+}
 const requiredNodeVersion = 'v24.18.0';
 if (process.version !== requiredNodeVersion) {
   throw new Error(`Standalone builds require Node.js ${requiredNodeVersion}; current: ${process.version}.`);
@@ -98,7 +105,8 @@ if (targetPlatform === process.platform) {
   if (smoke.error !== undefined) {
     throw smoke.error;
   }
-  if (smoke.status !== 0 || !/^agent-terminal-bridge-mcp 0\.3\.0-dev\.2\s*$/u.test(smoke.stdout)) {
+  const expectedVersionOutput = `agent-terminal-bridge-mcp ${packageVersion}`;
+  if (smoke.status !== 0 || smoke.stdout.trim() !== expectedVersionOutput) {
     throw new Error(
       `Standalone MCP smoke test failed (${String(smoke.status)}): ${smoke.stderr || smoke.stdout}`,
     );
