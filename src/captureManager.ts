@@ -125,6 +125,7 @@ export class CaptureManager implements vscode.Disposable {
       lastOutputAt: null,
     };
     this.sessions.set(terminal, session);
+    this.updateStatusBar();
     await this.syncSession(session);
 
     if (session.state === "waiting") {
@@ -135,7 +136,6 @@ export class CaptureManager implements vscode.Disposable {
     } else {
       await this.showArmedWarning(terminal);
     }
-    this.updateStatusBar();
   }
 
   public async disableActiveTerminal(): Promise<void> {
@@ -314,18 +314,21 @@ export class CaptureManager implements vscode.Disposable {
     this.clearTimeout(session);
     session.state = "capturing";
     session.activeReaders += 1;
-    void this.syncSession(session);
-    this.updateStatusBar();
-
-    const command = event.execution.commandLine.value;
-    this.appendLifecycleRecord("execution-start", session, command);
     let stream: AsyncIterable<string>;
     try {
+      // VS Code only retains execution output written after read() is called.
+      // Start the reader before file synchronization, UI updates, or logging so
+      // short commands cannot finish before capture is attached.
       stream = event.execution.read();
     } catch (error: unknown) {
       this.handleReaderFailure(session, error);
       return;
     }
+    void this.syncSession(session);
+    this.updateStatusBar();
+
+    const command = event.execution.commandLine.value;
+    this.appendLifecycleRecord("execution-start", session, command);
     void this.consumeExecution(session, command, stream);
   }
 

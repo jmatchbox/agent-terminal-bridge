@@ -66,6 +66,9 @@ export interface HealthResult {
 
 export interface ListSessionsResult {
   readonly workspaceRoot: string;
+  readonly requestWatcherHealthy: boolean;
+  readonly requestWatcherMessage: string | null;
+  readonly lastHeartbeatAt: string;
   readonly sessions: readonly SessionMetadata[];
 }
 
@@ -77,6 +80,9 @@ export interface ReadOutputInput extends WorkspaceArgument {
 
 export interface ReadOutputResult {
   readonly workspaceRoot: string;
+  readonly requestWatcherHealthy: boolean;
+  readonly requestWatcherMessage: string | null;
+  readonly lastHeartbeatAt: string;
   readonly terminalId: string;
   readonly sequence: number;
   readonly capturedAt: string;
@@ -130,6 +136,13 @@ interface RuntimePaths {
   readonly responsesPath: string;
 }
 
+interface RequestWatcherObservation {
+  readonly healthy: boolean;
+  readonly ready: boolean;
+  readonly lastHeartbeatAt: string;
+  readonly message: string | null;
+}
+
 export class AtbBridgeClient {
   public constructor(
     private readonly environment: NodeJS.ProcessEnv = process.env,
@@ -141,16 +154,19 @@ export class AtbBridgeClient {
     const workspaceRoot = this.selectWorkspaceRoot(input.workspaceRoot);
     try {
       const runtime = await this.resolveRuntime(input.workspaceRoot);
-      const sessions = await this.readSessions(runtime);
+      const [sessions, watcher] = await Promise.all([
+        this.readSessions(runtime),
+        this.observeRequestWatcher(runtime),
+      ]);
       return {
-        ok: true,
+        ok: watcher.healthy,
         workspaceRoot: runtime.workspaceRoot,
         bridgePath: runtime.bridgePath,
         protocolVersion: 1,
         sessionCount: sessions.sessions.length,
-        requestWatcherReady: true,
-        lastHeartbeatAt: (await this.readRuntimeStatus(runtime)).lastHeartbeatAt,
-        message: 'Agent Terminal Bridge runtime is available.',
+        requestWatcherReady: watcher.ready,
+        lastHeartbeatAt: watcher.lastHeartbeatAt,
+        message: watcher.message ?? 'Agent Terminal Bridge runtime is available.',
       };
     } catch (error: unknown) {
       return {
@@ -168,9 +184,15 @@ export class AtbBridgeClient {
 
   public async listSessions(input: WorkspaceArgument = {}): Promise<ListSessionsResult> {
     const runtime = await this.resolveRuntime(input.workspaceRoot);
-    const document = await this.readSessions(runtime);
+    const [document, watcher] = await Promise.all([
+      this.readSessions(runtime),
+      this.observeRequestWatcher(runtime),
+    ]);
     return {
       workspaceRoot: runtime.workspaceRoot,
+      requestWatcherHealthy: watcher.healthy,
+      requestWatcherMessage: watcher.message,
+      lastHeartbeatAt: watcher.lastHeartbeatAt,
       sessions: document.sessions,
     };
   }
@@ -184,7 +206,10 @@ export class AtbBridgeClient {
       normalizeInteger(input.sinceSequence, 0, Number.MAX_SAFE_INTEGER, 'sinceSequence');
     }
     const runtime = await this.resolveRuntime(input.workspaceRoot);
-    const sessions = await this.readSessions(runtime);
+    const [sessions, watcher] = await Promise.all([
+      this.readSessions(runtime),
+      this.observeRequestWatcher(runtime),
+    ]);
     this.requireLiveSession(sessions, input.terminalId);
     const outputFile = path.join(runtime.outputPath, `${input.terminalId}.json`);
     const document = parseOutputDocument(await readUtf8(outputFile, 'Terminal output is unavailable.'));
@@ -196,6 +221,9 @@ export class AtbBridgeClient {
     const lines = sourceLines.slice(Math.max(0, sourceLines.length - maxLines));
     return {
       workspaceRoot: runtime.workspaceRoot,
+      requestWatcherHealthy: watcher.healthy,
+      requestWatcherMessage: watcher.message,
+      lastHeartbeatAt: watcher.lastHeartbeatAt,
       terminalId: document.terminalId,
       sequence: document.sequence,
       capturedAt: document.capturedAt,
@@ -220,6 +248,7 @@ export class AtbBridgeClient {
       'expireSeconds',
     );
     const runtime = await this.resolveRuntime(input.workspaceRoot);
+    await this.requireLiveRequestWatcher(runtime);
     const initialSessions = await this.readSessions(runtime);
     this.requireLiveSession(initialSessions, input.terminalId);
 
@@ -298,6 +327,7 @@ export class AtbBridgeClient {
       throw new Error('requestId is invalid.');
     }
     const runtime = await this.resolveRuntime(input.workspaceRoot);
+    await this.requireLiveRequestWatcher(runtime);
     const requestPath = path.join(runtime.requestsPath, `${input.requestId}.json`);
     const responsePath = path.join(runtime.responsesPath, `${input.requestId}.json`);
     const request = await this.readRequestIfPresent(requestPath, input.requestId);
@@ -372,7 +402,6 @@ export class AtbBridgeClient {
       requestsPath,
       responsesPath,
     };
-    await this.requireLiveRuntime(runtime);
     return runtime;
   }
 
@@ -396,14 +425,41 @@ export class AtbBridgeClient {
     );
   }
 
-  private async requireLiveRuntime(runtime: RuntimePaths): Promise<void> {
+  private async observeRequestWatcher(
+    runtime: RuntimePaths,
+  ): Promise<RequestWatcherObservation> {
     const status = await this.readRuntimeStatus(runtime);
     if (!status.requestWatcherReady) {
-      throw new Error('Extension request watcher is not ready.');
+      return {
+        healthy: false,
+        ready: false,
+        lastHeartbeatAt: status.lastHeartbeatAt,
+        message: 'Extension request watcher is not ready. New terminal input is blocked.',
+      };
     }
     const heartbeatAge = Date.now() - Date.parse(status.lastHeartbeatAt);
     if (heartbeatAge < -MAX_HEARTBEAT_AGE_MS || heartbeatAge > MAX_HEARTBEAT_AGE_MS) {
-      throw new Error('Extension request watcher heartbeat is stale. Reload the VS Code window.');
+      return {
+        healthy: false,
+        ready: true,
+        lastHeartbeatAt: status.lastHeartbeatAt,
+        message:
+          `Extension request watcher heartbeat is stale (age ${heartbeatAge} ms). ` +
+          'New terminal input is blocked; captured output remains readable.',
+      };
+    }
+    return {
+      healthy: true,
+      ready: true,
+      lastHeartbeatAt: status.lastHeartbeatAt,
+      message: null,
+    };
+  }
+
+  private async requireLiveRequestWatcher(runtime: RuntimePaths): Promise<void> {
+    const watcher = await this.observeRequestWatcher(runtime);
+    if (!watcher.healthy) {
+      throw new Error(watcher.message ?? 'Extension request watcher is unavailable.');
     }
   }
 

@@ -30,6 +30,11 @@ describe('MCP server contract', () => {
       assert.equal(propose?.annotations?.readOnlyHint, false);
       assert.equal(propose?.annotations?.destructiveHint, true);
       assert.equal(propose?.annotations?.openWorldHint, false);
+      assert.match(propose?.description ?? '', /readOnlyAutoApprove/u);
+      assert.match(propose?.description ?? '', /without a modal/u);
+      const status = result.tools.find((tool) => tool.name === 'atb_get_request_status');
+      assert.match(status?.description ?? '', /authoritative/u);
+      assert.match(status?.description ?? '', /without a modal/u);
     } finally {
       await client.close();
       await server.close();

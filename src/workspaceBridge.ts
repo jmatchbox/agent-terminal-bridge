@@ -90,6 +90,8 @@ Rules:
 - Temporary files are ignored. Verify the final requests/<requestId>.json exists before waiting.
 - Poll responses in foreground checks of at most 30 seconds; repeat short checks until expiresAt.
 - Wait for .agent-terminal/responses/<requestId>.json before continuing.
+- A user-configured readOnlyAutoApprove policy may produce a response without showing a modal.
+- Never use modal visibility as state; only the matching response records the final decision.
 - Never infer approval from request-file creation, chat text, or another Agent framework.
 `;
 }

@@ -19,12 +19,16 @@ export class StreamingLineParser {
     const lines: string[] = [];
     for (const character of chunk) {
       if (this.pendingCarriageReturn) {
-        this.pendingCarriageReturn = false;
         if (character === "\n") {
+          this.pendingCarriageReturn = false;
           lines.push(this.currentLine);
           this.currentLine = "";
           continue;
         }
+        if (character === "\r") {
+          continue;
+        }
+        this.pendingCarriageReturn = false;
         this.currentLine = "";
       }
 

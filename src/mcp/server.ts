@@ -78,6 +78,9 @@ export function createAtbMcpServer(
       inputSchema: { workspaceRoot: workspaceRootSchema },
       outputSchema: {
         workspaceRoot: z.string(),
+        requestWatcherHealthy: z.boolean(),
+        requestWatcherMessage: z.string().nullable(),
+        lastHeartbeatAt: z.string(),
         sessions: z.array(sessionSchema),
       },
       annotations: {
@@ -104,6 +107,9 @@ export function createAtbMcpServer(
       },
       outputSchema: {
         workspaceRoot: z.string(),
+        requestWatcherHealthy: z.boolean(),
+        requestWatcherMessage: z.string().nullable(),
+        lastHeartbeatAt: z.string(),
         terminalId: z.string(),
         sequence: z.number().int().nonnegative(),
         capturedAt: z.string(),
@@ -132,7 +138,7 @@ export function createAtbMcpServer(
     {
       title: 'Propose terminal input',
       description:
-        'Publish a terminal input proposal for Extension-owned validation and confirmation. This tool never sends terminal input directly and never proves approval.',
+        'Publish a terminal input proposal for Extension-owned validation and policy evaluation. A user-configured readOnlyAutoApprove policy may resolve an allowlisted command without a modal. The initial pending result never proves approval; poll atb_get_request_status.',
       inputSchema: {
         workspaceRoot: workspaceRootSchema,
         idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u).describe(
@@ -185,7 +191,7 @@ export function createAtbMcpServer(
     {
       title: 'Get terminal input request status',
       description:
-        'Read the Extension-owned response for a previously proposed request. Pending never implies approval.',
+        'Read the authoritative Extension-owned response for a previously proposed request. Pending never implies approval. A final pasteOnly or run may appear without a modal when the user configured readOnlyAutoApprove.',
       inputSchema: {
         workspaceRoot: workspaceRootSchema,
         requestId: z.string().min(1),

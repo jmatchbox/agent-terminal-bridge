@@ -129,6 +129,14 @@ describe("WorkspaceBridge", () => {
       );
       assert.match(runtimeReadme, /output persistence is disabled/u);
       assert.match(runtimeReadme, /requests, and responses are still stored/u);
+      assert.match(
+        runtimeReadme,
+        /readOnlyAutoApprove policy may produce a response without showing a modal/u,
+      );
+      assert.match(
+        runtimeReadme,
+        /only the matching response records the final decision/u,
+      );
     });
   });
 

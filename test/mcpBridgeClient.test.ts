@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -34,17 +34,66 @@ describe('MCP bridge client', () => {
     });
   });
 
-  it('fails health and tool calls when the Extension watcher is not ready', async () => {
-    await withRuntime(async ({ root, bridge }) => {
+  it('keeps read-only session access available when the Extension watcher is not ready', async () => {
+    await withRuntime(async ({ root, bridge, session }) => {
       await bridge.writeRuntimeStatus(false);
       const client = new AtbBridgeClient();
       const health = await client.health({ workspaceRoot: root });
       assert.equal(health.ok, false);
       assert.equal(health.requestWatcherReady, false);
       assert.match(health.message, /watcher is not ready/u);
+      const listed = await client.listSessions({ workspaceRoot: root });
+      assert.equal(listed.requestWatcherHealthy, false);
+      assert.match(listed.requestWatcherMessage ?? '', /input is blocked/u);
+      assert.deepEqual(listed.sessions, [session]);
       await assert.rejects(
-        client.listSessions({ workspaceRoot: root }),
+        client.proposeInput({
+          workspaceRoot: root,
+          idempotencyKey: 'watcher-not-ready',
+          terminalId,
+          text: 'pwd',
+          suggestedMode: 'run',
+          reason: 'Verify that new input remains fail-closed.',
+        }),
         /watcher is not ready/u,
+      );
+    });
+  });
+
+  it('reads captured output while a stale watcher blocks new input', async () => {
+    await withRuntime(async ({ root, bridge }) => {
+      bridge.scheduleOutput({
+        terminalId,
+        capturedAt: '2026-07-16T01:00:00.000Z',
+        lines: ['long build still running'],
+        truncated: false,
+      });
+      await bridge.flush();
+      const runtimePath = path.join(root, '.agent-terminal', 'runtime.json');
+      const runtime = JSON.parse(await readFile(runtimePath, 'utf8')) as Record<string, unknown>;
+      runtime.lastHeartbeatAt = '2020-01-01T00:00:00.000Z';
+      await writeFile(runtimePath, `${JSON.stringify(runtime, null, 2)}\n`, 'utf8');
+
+      const client = new AtbBridgeClient();
+      const health = await client.health({ workspaceRoot: root });
+      assert.equal(health.ok, false);
+      assert.match(health.message, /heartbeat is stale/u);
+
+      const output = await client.readOutput({ workspaceRoot: root, terminalId });
+      assert.equal(output.requestWatcherHealthy, false);
+      assert.match(output.requestWatcherMessage ?? '', /captured output remains readable/u);
+      assert.deepEqual(output.lines, ['long build still running']);
+
+      await assert.rejects(
+        client.proposeInput({
+          workspaceRoot: root,
+          idempotencyKey: 'stale-watcher-rejection',
+          terminalId,
+          text: 'pwd',
+          suggestedMode: 'run',
+          reason: 'Verify that stale watcher input remains fail-closed.',
+        }),
+        /heartbeat is stale/u,
       );
     });
   });

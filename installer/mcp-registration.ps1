@@ -1,17 +1,40 @@
 Set-StrictMode -Version Latest
 
+function Invoke-AtbMcpRegistrationProbe {
+  param(
+    [Parameter(Mandatory = $true)][string]$Command,
+    [Parameter(Mandatory = $true)][object[]]$Arguments
+  )
+
+  $previousErrorActionPreference = $ErrorActionPreference
+  try {
+    # A missing registration is an expected non-zero result. Windows PowerShell
+    # otherwise promotes native stderr to a terminating NativeCommandError when
+    # the installer uses ErrorActionPreference=Stop.
+    $ErrorActionPreference = 'Continue'
+    $output = @(& $Command @Arguments 2>&1)
+    $exitCode = $LASTEXITCODE
+    return [pscustomobject]@{
+      ExitCode = $exitCode
+      Output = $output
+    }
+  } finally {
+    $ErrorActionPreference = $previousErrorActionPreference
+  }
+}
+
 function Get-AtbMcpRegistrationPlans {
   param([Parameter(Mandatory = $true)][string]$ExecutablePath)
 
   $plans = @()
   $codex = Get-Command 'codex' -ErrorAction SilentlyContinue
   if ($codex) {
-    & $codex.Source mcp list --json *> $null
-    if ($LASTEXITCODE -ne 0) {
-      throw 'Codex MCP configuration could not be read.'
-    }
-    $output = @(& $codex.Source mcp get agent-terminal-bridge --json 2>&1)
-    $exists = $LASTEXITCODE -eq 0
+    Write-Host 'Checking existing Codex MCP registration...'
+    $probe = Invoke-AtbMcpRegistrationProbe `
+      -Command $codex.Source `
+      -Arguments @('mcp', 'get', 'agent-terminal-bridge', '--json')
+    $output = @($probe.Output)
+    $exists = $probe.ExitCode -eq 0
     if ($exists) {
       try {
         $configuration = ($output -join "`n") | ConvertFrom-Json
@@ -39,12 +62,12 @@ function Get-AtbMcpRegistrationPlans {
 
   $claude = Get-Command 'claude' -ErrorAction SilentlyContinue
   if ($claude) {
-    & $claude.Source mcp list *> $null
-    if ($LASTEXITCODE -ne 0) {
-      throw 'Claude Code MCP configuration could not be read.'
-    }
-    $output = @(& $claude.Source mcp get agent-terminal-bridge 2>&1)
-    $exists = $LASTEXITCODE -eq 0
+    Write-Host 'Checking existing Claude Code MCP registration...'
+    $probe = Invoke-AtbMcpRegistrationProbe `
+      -Command $claude.Source `
+      -Arguments @('mcp', 'get', 'agent-terminal-bridge')
+    $output = @($probe.Output)
+    $exists = $probe.ExitCode -eq 0
     if ($exists -and ($output -join "`n") -notlike "*$ExecutablePath*") {
       throw 'Claude Code already has a different agent-terminal-bridge MCP registration.'
     }
@@ -73,8 +96,10 @@ function Install-AtbMcpRegistrations {
 
   foreach ($plan in $Plans) {
     if ($plan.Existing) {
+      Write-Host "$($plan.Label) is already registered."
       continue
     }
+    Write-Host "Registering $($plan.Label)..."
     & $plan.Command @($plan.AddArguments)
     $registrationExitCode = $LASTEXITCODE
     $plan.Created = $true

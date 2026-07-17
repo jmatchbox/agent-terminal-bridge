@@ -67,7 +67,7 @@ try {
   $fakeCodex = Join-Path $fakeBin 'codex.cmd'
   [System.IO.File]::WriteAllText(
     $fakeCodex,
-    "@echo off`r`nif `%1==mcp if `%2==list exit /b 0`r`nif `%1==mcp if `%2==get exit /b 1`r`necho `%*>>`"$fakeLog`"`r`nexit /b 0`r`n",
+    "@echo off`r`nif `%1==mcp if `%2==list exit /b 99`r`nif `%1==mcp if `%2==get (`r`n  echo Error: No MCP server named 'agent-terminal-bridge' found. 1>&2`r`n  exit /b 1`r`n)`r`necho `%*>>`"$fakeLog`"`r`nexit /b 0`r`n",
     [System.Text.Encoding]::ASCII
   )
   $previousPath = $env:PATH
