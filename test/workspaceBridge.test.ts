@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import type {
   OutputDocument,
   OutputSnapshot,
+  RuntimeDocument,
   SessionMetadata,
   SessionsDocument,
 } from "../src/types";
@@ -26,10 +27,15 @@ describe("WorkspaceBridge", () => {
       const sessions = await readJson<SessionsDocument>(
         path.join(root, ".agent-terminal", "sessions.json"),
       );
+      const runtime = await readJson<RuntimeDocument>(
+        path.join(root, '.agent-terminal', 'runtime.json'),
+      );
       const output = await readJson<OutputDocument>(
         bridge.getOutputFilePath("terminal-one"),
       );
       assert.equal(sessions.version, 1);
+      assert.equal(runtime.version, 1);
+      assert.equal(runtime.requestWatcherReady, false);
       assert.equal(sessions.sessions[0]?.terminalId, "terminal-one");
       assert.deepEqual(output.lines, ["first", "latest"]);
       assert.equal(output.sequence, 1);
@@ -49,6 +55,47 @@ describe("WorkspaceBridge", () => {
       );
       assert.equal(output.sequence, 2);
       assert.deepEqual(output.lines, ["two"]);
+    });
+  });
+
+  it('serializes runtime status writes so a later stop remains authoritative', async () => {
+    await withTemporaryWorkspace(async (root) => {
+      const bridge = new WorkspaceBridge(root, 0);
+      await bridge.initialize();
+      type BridgeInternals = {
+        atomicWriteJson: (filePath: string, value: unknown) => Promise<void>;
+      };
+      const internals = bridge as unknown as BridgeInternals;
+      const originalWrite = internals.atomicWriteJson.bind(bridge);
+      let releaseReadyWrite: (() => void) | undefined;
+      const readyWriteGate = new Promise<void>((resolve) => {
+        releaseReadyWrite = resolve;
+      });
+      let reportReadyWriteStarted: (() => void) | undefined;
+      const readyWriteStarted = new Promise<void>((resolve) => {
+        reportReadyWriteStarted = resolve;
+      });
+      internals.atomicWriteJson = async (
+        filePath: string,
+        value: unknown,
+      ): Promise<void> => {
+        if ((value as RuntimeDocument).requestWatcherReady) {
+          reportReadyWriteStarted?.();
+          await readyWriteGate;
+        }
+        await originalWrite(filePath, value);
+      };
+
+      const readyWrite = bridge.writeRuntimeStatus(true);
+      await readyWriteStarted;
+      const stoppedWrite = bridge.writeRuntimeStatus(false);
+      releaseReadyWrite?.();
+      await Promise.all([readyWrite, stoppedWrite]);
+
+      const runtime = await readJson<RuntimeDocument>(
+        path.join(root, '.agent-terminal', 'runtime.json'),
+      );
+      assert.equal(runtime.requestWatcherReady, false);
     });
   });
 
@@ -82,6 +129,14 @@ describe("WorkspaceBridge", () => {
       );
       assert.match(runtimeReadme, /output persistence is disabled/u);
       assert.match(runtimeReadme, /requests, and responses are still stored/u);
+      assert.match(
+        runtimeReadme,
+        /readOnlyAutoApprove policy may produce a response without showing a modal/u,
+      );
+      assert.match(
+        runtimeReadme,
+        /only the matching response records the final decision/u,
+      );
     });
   });
 

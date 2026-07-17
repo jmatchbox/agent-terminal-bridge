@@ -37,3 +37,11 @@ export interface OutputSnapshot {
   readonly lines: readonly string[];
   readonly truncated: boolean;
 }
+
+export interface RuntimeDocument {
+  readonly version: 1;
+  readonly extensionInstanceId: string;
+  readonly startedAt: string;
+  readonly lastHeartbeatAt: string;
+  readonly requestWatcherReady: boolean;
+}

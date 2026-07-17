@@ -125,6 +125,7 @@ export class CaptureManager implements vscode.Disposable {
       lastOutputAt: null,
     };
     this.sessions.set(terminal, session);
+    this.updateStatusBar();
     await this.syncSession(session);
 
     if (session.state === "waiting") {
@@ -135,7 +136,6 @@ export class CaptureManager implements vscode.Disposable {
     } else {
       await this.showArmedWarning(terminal);
     }
-    this.updateStatusBar();
   }
 
   public async disableActiveTerminal(): Promise<void> {
@@ -227,7 +227,12 @@ export class CaptureManager implements vscode.Disposable {
   ): boolean {
     const session = this.sessions.get(target.terminal);
     return (
-      session !== undefined && this.isActiveRequestSession(session, terminalId)
+      session !== undefined &&
+      this.isActiveRequestSession(session, terminalId) &&
+      session.identity.terminal.name === target.terminalTitle &&
+      (session.identity.terminal.shellIntegration !== undefined) ===
+        target.shellIntegrationAvailable &&
+      (session.activeReaders > 0) === target.shellExecutionActive
     );
   }
 
@@ -309,18 +314,25 @@ export class CaptureManager implements vscode.Disposable {
     this.clearTimeout(session);
     session.state = "capturing";
     session.activeReaders += 1;
+    let stream: AsyncIterable<string>;
+    try {
+      // VS Code only retains execution output written after read() is called.
+      // Start the reader before file synchronization, UI updates, or logging so
+      // short commands cannot finish before capture is attached.
+      stream = event.execution.read();
+    } catch (error: unknown) {
+      this.handleReaderFailure(
+        session,
+        event.execution.commandLine.value,
+        error,
+      );
+      return;
+    }
     void this.syncSession(session);
     this.updateStatusBar();
 
     const command = event.execution.commandLine.value;
     this.appendLifecycleRecord("execution-start", session, command);
-    let stream: AsyncIterable<string>;
-    try {
-      stream = event.execution.read();
-    } catch (error: unknown) {
-      this.handleReaderFailure(session, error);
-      return;
-    }
     void this.consumeExecution(session, command, stream);
   }
 
@@ -481,9 +493,14 @@ export class CaptureManager implements vscode.Disposable {
     );
   }
 
-  private handleReaderFailure(session: CaptureSession, error: unknown): void {
+  private handleReaderFailure(
+    session: CaptureSession,
+    command: string,
+    error: unknown,
+  ): void {
     session.activeReaders = Math.max(0, session.activeReaders - 1);
     session.state = session.activeReaders === 0 ? "armed" : "capturing";
+    this.appendLifecycleRecord("execution-start", session, command);
     this.logError("execution-read-start-failed", session, error);
     void this.syncSession(session);
     this.updateStatusBar();

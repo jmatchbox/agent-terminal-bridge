@@ -141,6 +141,27 @@ describe("RequestStateMachine", () => {
     assert.equal(harness.responses[0]?.decision, "expired");
   });
 
+  it('writes an expired response when approval remains unanswered', async () => {
+    const harness = createHarness(
+      () => new Promise<ApprovalDecision>(() => undefined),
+    );
+    const candidate = validCandidate('req-unanswered-expiry');
+    assert.equal(candidate.kind, 'valid');
+    if (candidate.kind !== 'valid') {
+      throw new Error('Expected a valid request fixture.');
+    }
+    harness.machine.enqueue({
+      kind: 'valid',
+      request: Object.freeze({
+        ...candidate.request,
+        expiresAt: '2026-07-15T08:01:00.020Z',
+      }),
+    });
+    await harness.machine.whenIdle();
+    assert.equal(harness.sent.length, 0);
+    assert.equal(harness.responses[0]?.decision, 'expired');
+  });
+
   it("rejects a missing or changed terminal identity", async () => {
     const missing = createHarness(async () => "run", new Set(), false);
     missing.machine.enqueue(validCandidate("req-missing"));

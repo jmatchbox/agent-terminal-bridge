@@ -39,6 +39,15 @@ if [[ ! -x "$installer" ]]; then
   printf 'install.sh is not executable in the Linux archive.\n' >&2
   exit 1
 fi
+mcp_executable="$bundle_root/mcp/atb-mcp"
+if [[ ! -x "$mcp_executable" ]]; then
+  printf 'Bundled MCP executable is not executable.\n' >&2
+  exit 1
+fi
+if [[ "$($mcp_executable --version)" != "agent-terminal-bridge-mcp 0.3.0-dev.2" ]]; then
+  printf 'Bundled MCP version is invalid.\n' >&2
+  exit 1
+fi
 
 fake_code="$temporary_root/code"
 cat > "$fake_code" <<'SCRIPT'
@@ -48,10 +57,27 @@ exit "${FAKE_CODE_EXIT:-0}"
 SCRIPT
 chmod +x "$fake_code"
 
+mcp_log="$temporary_root/mcp.log"
+for client in codex claude; do
+  fake_client="$temporary_root/$client"
+  cat > "$fake_client" <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "$1" == mcp && "$2" == list ]]; then
+  exit 0
+fi
+if [[ "$1" == mcp && "$2" == get ]]; then
+  exit 1
+fi
+printf '%s %s\n' "$(basename -- "$0")" "$*" >> "${FAKE_MCP_LOG:?}"
+exit 0
+SCRIPT
+  chmod +x "$fake_client"
+done
+
 test_home="$temporary_root/home"
 mkdir -- "$test_home"
 code_log="$temporary_root/code.log"
-HOME="$test_home" FAKE_CODE_LOG="$code_log" \
+HOME="$test_home" PATH="$temporary_root:$PATH" FAKE_CODE_LOG="$code_log" FAKE_MCP_LOG="$mcp_log" \
   "$installer" --code-command "$fake_code"
 
 for destination in \
@@ -65,6 +91,11 @@ for destination in \
 done
 grep -Fx -- "--install-extension" "$code_log" >/dev/null
 grep -Fx -- "--force" "$code_log" >/dev/null
+grep -F -- "codex mcp add agent-terminal-bridge -- $test_home/.agent-terminal-bridge/bin/atb-mcp" "$mcp_log" >/dev/null
+grep -F -- "claude mcp add --transport stdio --scope user agent-terminal-bridge -- $test_home/.agent-terminal-bridge/bin/atb-mcp" "$mcp_log" >/dev/null
+installed_mcp="$test_home/.agent-terminal-bridge/bin/atb-mcp"
+test -x "$installed_mcp"
+cmp -- "$bundle_root/mcp/atb-mcp" "$installed_mcp"
 
 for destination in \
   "$test_home/.agents/skills/agent-terminal-bridge" \
@@ -75,7 +106,8 @@ for destination in \
 done
 
 set +e
-HOME="$test_home" FAKE_CODE_LOG="$code_log" FAKE_CODE_EXIT=23 \
+HOME="$test_home" PATH="$temporary_root:$PATH" FAKE_CODE_LOG="$code_log" \
+  FAKE_MCP_LOG="$mcp_log" FAKE_CODE_EXIT=23 \
   "$installer" --code-command "$fake_code"
 failure_status=$?
 set -e
@@ -96,5 +128,23 @@ for skill_root in "$test_home/.agents/skills" "$test_home/.claude/skills"; do
     exit 1
   fi
 done
+cmp -- "$bundle_root/mcp/atb-mcp" "$installed_mcp"
+grep -F -- "codex mcp remove agent-terminal-bridge" "$mcp_log" >/dev/null
+grep -F -- "claude mcp remove agent-terminal-bridge" "$mcp_log" >/dev/null
+if find "$test_home/.agent-terminal-bridge/bin" -mindepth 1 -maxdepth 1 \
+    -name '.atb-mcp.*' -print -quit | grep -q .; then
+  printf 'Rollback left a transient MCP executable.\n' >&2
+  exit 1
+fi
+
+file_only_home="$temporary_root/file-only-home"
+mkdir -- "$file_only_home"
+file_only_log="$temporary_root/file-only-code.log"
+HOME="$file_only_home" PATH="$temporary_root:$PATH" FAKE_CODE_LOG="$file_only_log" \
+  FAKE_MCP_LOG="$mcp_log" "$installer" --file-only --code-command "$fake_code"
+if [[ -e "$file_only_home/.agent-terminal-bridge/bin/atb-mcp" ]]; then
+  printf -- '--file-only unexpectedly installed the MCP executable.\n' >&2
+  exit 1
+fi
 
 printf 'Linux installer install and rollback tests passed.\n'

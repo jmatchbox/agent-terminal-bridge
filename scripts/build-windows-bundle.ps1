@@ -74,9 +74,18 @@ try {
 }
 
 Copy-Item -LiteralPath (Join-Path $repoRoot 'installer\execution-policy.ps1') -Destination $bundleDirectory
+Copy-Item -LiteralPath (Join-Path $repoRoot 'installer\mcp-registration.ps1') -Destination $bundleDirectory
 
 Copy-Item -LiteralPath (Join-Path $repoRoot "installer\install.cmd") -Destination $bundleDirectory
 Copy-Item -LiteralPath (Join-Path $repoRoot "installer\install.ps1") -Destination $bundleDirectory
+
+$mcpDirectory = Join-Path $bundleDirectory 'mcp'
+New-Item -ItemType Directory -Force -Path $mcpDirectory | Out-Null
+$mcpExecutable = Join-Path $mcpDirectory 'atb-mcp.exe'
+& node (Join-Path $repoRoot 'scripts\build-mcp-standalone.mjs') $mcpExecutable
+if ($LASTEXITCODE -ne 0) {
+  throw "Standalone MCP build failed with exit code $LASTEXITCODE."
+}
 
 $skillDestinationRoot = Join-Path $bundleDirectory "skill"
 New-Item -ItemType Directory -Force -Path $skillDestinationRoot | Out-Null

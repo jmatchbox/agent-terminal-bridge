@@ -23,6 +23,28 @@ describe("StreamingLineParser", () => {
     assert.deepEqual(result.lines, ["progress 20%"]);
   });
 
+  it("preserves serial output that uses repeated carriage returns before LF", () => {
+    const parser = new StreamingLineParser();
+    const result = parser.push(
+      "Warning: ethernet using random MAC address\r\r\n" +
+      "=> boot\r\r\n" +
+      "Unknown command 'boot' - try 'help'\r\r\n",
+    );
+    assert.deepEqual(result.lines, [
+      "Warning: ethernet using random MAC address",
+      "=> boot",
+      "Unknown command 'boot' - try 'help'",
+    ]);
+  });
+
+  it("preserves a trailing carriage return as overwrite state across executions", () => {
+    const parser = new StreamingLineParser();
+    parser.push("Done\r\r");
+    assert.equal(parser.finish().partialLine, "Done");
+    const nextExecution = parser.push("npm test\n");
+    assert.deepEqual(nextExecution.lines, ["npm test"]);
+  });
+
   it("preserves empty lines consistently", () => {
     const parser = new StreamingLineParser();
     assert.deepEqual(parser.push("\n\n").lines, ["", ""]);

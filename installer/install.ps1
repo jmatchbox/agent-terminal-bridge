@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
   [switch]$AcceptExecutionPolicyChange,
+  [switch]$FileOnly,
   [string]$CodeCommand = ""
 )
 
@@ -10,6 +11,11 @@ if (-not (Test-Path -LiteralPath $executionPolicyHelper -PathType Leaf)) {
   throw 'The bundled Execution Policy helper is missing.'
 }
 . $executionPolicyHelper
+$mcpRegistrationHelper = Join-Path $PSScriptRoot 'mcp-registration.ps1'
+if (-not (Test-Path -LiteralPath $mcpRegistrationHelper -PathType Leaf)) {
+  throw 'The bundled MCP registration helper is missing.'
+}
+. $mcpRegistrationHelper
 $ErrorActionPreference = "Stop"
 
 function Resolve-CodeCommand {
@@ -72,6 +78,36 @@ function Remove-SafeTransientPath {
   }
 }
 
+function Assert-SafeMcpFilePath {
+  param(
+    [string]$Path,
+    [string]$ExpectedParent,
+    [switch]$Destination
+  )
+
+  $resolvedParent = [System.IO.Path]::GetFullPath($ExpectedParent).TrimEnd([char]92)
+  $resolvedPath = [System.IO.Path]::GetFullPath($Path)
+  $actualParent = [System.IO.Path]::GetDirectoryName($resolvedPath).TrimEnd([char]92)
+  $leaf = [System.IO.Path]::GetFileName($resolvedPath)
+  $validLeaf = if ($Destination) {
+    $leaf -eq 'atb-mcp.exe'
+  } else {
+    $leaf -match '^\.atb-mcp\.(install|backup)-[a-f0-9-]+\.exe$'
+  }
+  if ($actualParent -ne $resolvedParent -or -not $validLeaf) {
+    throw "Refusing to modify an unexpected MCP path: $resolvedPath"
+  }
+}
+
+function Remove-SafeMcpFile {
+  param([string]$Path, [string]$ExpectedParent, [switch]$Destination)
+
+  Assert-SafeMcpFilePath -Path $Path -ExpectedParent $ExpectedParent -Destination:$Destination
+  if (Test-Path -LiteralPath $Path) {
+    Remove-Item -LiteralPath $Path -Force
+  }
+}
+
 $bundleRoot = $PSScriptRoot
 $vsixFiles = @(Get-ChildItem -LiteralPath $bundleRoot -Filter "*.vsix" -File)
 if ($vsixFiles.Count -ne 1) {
@@ -85,6 +121,10 @@ if (-not (Test-Path -LiteralPath $sourceSkillFile -PathType Leaf) -or
     -not (Test-Path -LiteralPath $sourceMetadataFile -PathType Leaf)) {
   throw "The bundled Agent Terminal Bridge skill is incomplete."
 }
+$mcpSource = Join-Path $bundleRoot 'mcp\atb-mcp.exe'
+if (-not (Test-Path -LiteralPath $mcpSource -PathType Leaf)) {
+  throw 'The bundled MCP executable is missing.'
+}
 
 $userProfile = [Environment]::GetFolderPath("UserProfile")
 if (-not $userProfile) {
@@ -93,6 +133,18 @@ if (-not $userProfile) {
 
 $transactionId = [guid]::NewGuid().ToString("D")
 $code = Resolve-CodeCommand -RequestedCommand $CodeCommand
+$mcpInstallRoot = Join-Path $userProfile '.agent-terminal-bridge\bin'
+$mcpDestination = Join-Path $mcpInstallRoot 'atb-mcp.exe'
+$mcpStaging = Join-Path $mcpInstallRoot ".atb-mcp.install-$transactionId.exe"
+$mcpBackup = Join-Path $mcpInstallRoot ".atb-mcp.backup-$transactionId.exe"
+$mcpActivated = $false
+$mcpRegistrationPlans = @()
+if (-not $FileOnly) {
+  Assert-SafeMcpFilePath -Path $mcpDestination -ExpectedParent $mcpInstallRoot -Destination
+  Assert-SafeMcpFilePath -Path $mcpStaging -ExpectedParent $mcpInstallRoot
+  Assert-SafeMcpFilePath -Path $mcpBackup -ExpectedParent $mcpInstallRoot
+  $mcpRegistrationPlans = @(Get-AtbMcpRegistrationPlans -ExecutablePath $mcpDestination)
+}
 
 $skillInstallations = @(
   [pscustomobject]@{
@@ -124,6 +176,22 @@ $policyChange = $null
 try {
   $policyChange = Enable-AtbShellIntegrationExecutionPolicy -AcceptChange:$AcceptExecutionPolicyChange
 
+  if (-not $FileOnly) {
+    New-Item -ItemType Directory -Force -Path $mcpInstallRoot | Out-Null
+    Copy-Item -LiteralPath $mcpSource -Destination $mcpStaging
+    Unblock-File -LiteralPath $mcpStaging
+    $mcpVersion = (& $mcpStaging --version).Trim()
+    if ($LASTEXITCODE -ne 0 -or $mcpVersion -notmatch '^agent-terminal-bridge-mcp ') {
+      throw 'The staged MCP executable failed validation.'
+    }
+    if (Test-Path -LiteralPath $mcpDestination -PathType Leaf) {
+      Move-Item -LiteralPath $mcpDestination -Destination $mcpBackup
+    }
+    Move-Item -LiteralPath $mcpStaging -Destination $mcpDestination
+    $mcpActivated = $true
+    Install-AtbMcpRegistrations -Plans $mcpRegistrationPlans
+  }
+
   foreach ($installation in $skillInstallations) {
     New-Item -ItemType Directory -Force -Path $installation.Root | Out-Null
     Copy-Item -LiteralPath $skillSource -Destination $installation.Staging -Recurse
@@ -154,6 +222,9 @@ try {
       Remove-SafeTransientPath -Path $installation.Backup -ExpectedParent $installation.Root
     }
   }
+  if (-not $FileOnly -and (Test-Path -LiteralPath $mcpBackup)) {
+    Remove-SafeMcpFile -Path $mcpBackup -ExpectedParent $mcpInstallRoot
+  }
 
   Write-Host ""
   Write-Host "Agent Terminal Bridge was installed successfully." -ForegroundColor Green
@@ -161,8 +232,31 @@ try {
   foreach ($installation in $skillInstallations) {
     Write-Host "$($installation.Label): $($installation.Destination)"
   }
+  if ($FileOnly) {
+    Write-Host 'MCP: skipped by -FileOnly'
+  } else {
+    Write-Host "MCP executable: $mcpDestination"
+    foreach ($plan in $mcpRegistrationPlans) {
+      Write-Host "$($plan.Label): registered"
+    }
+    if ($mcpRegistrationPlans.Count -eq 0) {
+      Write-Warning 'Codex and Claude Code were not found; the MCP executable was installed but not registered.'
+    }
+  }
   Write-Host "Restart Codex or Claude Code if the skill does not appear immediately."
 } catch {
+  if (-not $FileOnly) {
+    Remove-AtbCreatedMcpRegistrations -Plans $mcpRegistrationPlans
+    if ($mcpActivated -and (Test-Path -LiteralPath $mcpDestination)) {
+      Remove-SafeMcpFile -Path $mcpDestination -ExpectedParent $mcpInstallRoot -Destination
+    }
+    if (Test-Path -LiteralPath $mcpBackup) {
+      Move-Item -LiteralPath $mcpBackup -Destination $mcpDestination
+    }
+    if (Test-Path -LiteralPath $mcpStaging) {
+      Remove-SafeMcpFile -Path $mcpStaging -ExpectedParent $mcpInstallRoot
+    }
+  }
   foreach ($installation in $skillInstallations) {
     if ($installation.Activated -and (Test-Path -LiteralPath $installation.Destination)) {
       Remove-Item -LiteralPath $installation.Destination -Recurse -Force
