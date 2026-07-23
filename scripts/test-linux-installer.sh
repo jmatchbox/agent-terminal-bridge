@@ -2,6 +2,9 @@
 
 set -Eeuo pipefail
 
+script_directory="$(cd -P -- "$(dirname -- "$0")" && pwd)"
+package_version="$(node -p "require(process.argv[1]).version" "$script_directory/../package.json")"
+
 if (($# != 1)); then
   printf 'Usage: %s <linux-bundle.tar.gz>\n' "$(basename -- "$0")" >&2
   exit 2
@@ -44,7 +47,7 @@ if [[ ! -x "$mcp_executable" ]]; then
   printf 'Bundled MCP executable is not executable.\n' >&2
   exit 1
 fi
-if [[ "$($mcp_executable --version)" != "agent-terminal-bridge-mcp 0.3.0" ]]; then
+if [[ "$($mcp_executable --version)" != "agent-terminal-bridge-mcp $package_version" ]]; then
   printf 'Bundled MCP version is invalid.\n' >&2
   exit 1
 fi

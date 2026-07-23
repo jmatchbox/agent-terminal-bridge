@@ -17,6 +17,8 @@ function Assert-Equal {
 }
 
 $bundle = [System.IO.Path]::GetFullPath($BundleDirectory)
+$packageFile = Join-Path $PSScriptRoot '..\package.json'
+$packageVersion = [string]((Get-Content -LiteralPath $packageFile -Raw | ConvertFrom-Json).version)
 $policyHelper = Join-Path $bundle 'execution-policy.ps1'
 $mcpRegistrationHelper = if ($McpRegistrationHelper) {
   [System.IO.Path]::GetFullPath($McpRegistrationHelper)
@@ -36,7 +38,7 @@ $mcpVersion = (& $mcpExecutable --version).Trim()
 if ($LASTEXITCODE -ne 0) {
   throw "Bundled MCP executable failed with exit code $LASTEXITCODE."
 }
-Assert-Equal 'agent-terminal-bridge-mcp 0.3.0' $mcpVersion 'Bundled MCP version is invalid.'
+Assert-Equal "agent-terminal-bridge-mcp $packageVersion" $mcpVersion 'Bundled MCP version is invalid.'
 
 . $policyHelper
 . $mcpRegistrationHelper
