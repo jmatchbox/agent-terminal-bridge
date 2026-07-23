@@ -1,6 +1,7 @@
 .agent-terminal/**
 .agents/**
 .codex/**
+.claude/**
 .git/**
 .github/**
 .vscode/**
@@ -10,6 +11,7 @@ build/**
 dist/test/**
 installer/**
 release/**
+release-windows-fix/**
 scripts/**
 skills/**
 src/**

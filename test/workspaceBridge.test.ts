@@ -116,6 +116,28 @@ describe("WorkspaceBridge", () => {
     });
   });
 
+  it("does not postpone continuous output past the original debounce deadline", async (context) => {
+    await withTemporaryWorkspace(async (root) => {
+      const bridge = new WorkspaceBridge(root, 5);
+      await bridge.initialize();
+      context.mock.timers.enable({ apis: ["setTimeout"] });
+      const snapshots: string[] = [];
+      const createSnapshot = (value: string): OutputSnapshot => {
+        snapshots.push(value);
+        return createOutput("terminal-one", [value]);
+      };
+
+      bridge.scheduleOutputFactory("terminal-one", () => createSnapshot("first"));
+      context.mock.timers.tick(4);
+      bridge.scheduleOutputFactory("terminal-one", () => createSnapshot("latest"));
+      context.mock.timers.tick(1);
+
+      assert.deepEqual(snapshots, ["latest"]);
+      await bridge.flush();
+      context.mock.timers.reset();
+    });
+  });
+
   it("keeps requests available while captured output persistence is disabled", async () => {
     await withTemporaryWorkspace(async (root) => {
       const bridge = new WorkspaceBridge(root, 0, () => undefined, false);

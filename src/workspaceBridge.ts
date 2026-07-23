@@ -265,7 +265,12 @@ export class WorkspaceBridge {
     }
     const previous = this.pendingOutputs.get(terminalId);
     if (previous !== undefined) {
-      clearTimeout(previous.timer);
+      this.pendingOutputs.set(terminalId, {
+        createSnapshot,
+        timer: previous.timer,
+        onError,
+      });
+      return;
     }
     const timer = setTimeout(() => {
       const item = this.pendingOutputs.get(terminalId);
@@ -274,7 +279,7 @@ export class WorkspaceBridge {
       }
       this.pendingOutputs.delete(terminalId);
       void this.publishPendingOutput(item).catch((error: unknown) => {
-        onError(error);
+        item.onError(error);
       });
     }, this.debounceMs);
     this.pendingOutputs.set(terminalId, { createSnapshot, timer, onError });

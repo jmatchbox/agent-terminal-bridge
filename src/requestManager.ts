@@ -62,8 +62,7 @@ export class RequestManager implements vscode.Disposable {
         this.running &&
         this.captureManager.isRequestTargetCurrent(terminalId, target),
       sendText: (target, text, addNewLine): void => {
-        target.terminal.show(true);
-        target.terminal.sendText(text, addNewLine);
+        this.captureManager.sendRequestInput(target, text, addNewLine);
       },
       writeResponse: async (response): Promise<void> => {
         await this.bridge.writeResponse(response);

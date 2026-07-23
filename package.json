@@ -73,6 +73,11 @@
           "default": true,
           "description": "Remove ANSI control sequences before publishing Agent-readable output."
         },
+        "agentTerminal.capture.logChunks": {
+          "type": "boolean",
+          "default": false,
+          "description": "Write every raw and sanitized terminal chunk to diagnostic Output Channels. Disabled by default to avoid blocking capture during high-volume output."
+        },
         "agentTerminal.capture.writeDebounceMs": {
           "type": "number",
           "default": 300,

@@ -7,6 +7,8 @@ import { TerminalRegistry, type TerminalIdentity } from "./terminalRegistry";
 import type { CaptureState, OutputSnapshot } from "./types";
 import { WorkspaceBridge } from "./workspaceBridge";
 
+const CAPTURE_EVENT_LOOP_SLICE_MS = 10;
+
 interface CaptureSession {
   readonly identity: TerminalIdentity;
   readonly buffer: LineRingBuffer;
@@ -41,12 +43,14 @@ export interface TerminalRequestTarget {
 export class CaptureManager implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly sessions = new Map<vscode.Terminal, CaptureSession>();
+  private readonly capturedExecutions = new WeakSet<vscode.TerminalShellExecution>();
   private readonly registry = new TerminalRegistry();
   private readonly statusBar = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Left,
     100,
   );
   private readonly sessionSyncDebounceMs: number;
+  private readonly logChunks: boolean;
 
   public constructor(
     private readonly rawOutput: vscode.OutputChannel,
@@ -55,9 +59,14 @@ export class CaptureManager implements vscode.Disposable {
     private readonly bridgeReady: Promise<void>,
     private readonly bridgeUnavailableReason: string | undefined,
   ) {
-    this.sessionSyncDebounceMs = vscode.workspace
-      .getConfiguration("agentTerminal.capture")
-      .get<number>("writeDebounceMs", 300);
+    const captureConfiguration = vscode.workspace.getConfiguration(
+      "agentTerminal.capture",
+    );
+    this.sessionSyncDebounceMs = captureConfiguration.get<number>(
+      "writeDebounceMs",
+      300,
+    );
+    this.logChunks = captureConfiguration.get<boolean>("logChunks", false);
     this.statusBar.command = "agentTerminal.enableCapture";
     this.statusBar.name = "Agent Terminal Bridge";
     this.disposables.push(
@@ -236,6 +245,26 @@ export class CaptureManager implements vscode.Disposable {
     );
   }
 
+  public sendRequestInput(
+    target: TerminalRequestTarget,
+    text: string,
+    addNewLine: boolean,
+  ): void {
+    target.terminal.show(true);
+    const shellIntegration = target.terminal.shellIntegration;
+    if (
+      !addNewLine ||
+      target.shellExecutionActive ||
+      shellIntegration === undefined
+    ) {
+      target.terminal.sendText(text, addNewLine);
+      return;
+    }
+
+    const execution = shellIntegration.executeCommand(text);
+    this.captureExecution(target.terminal, execution);
+  }
+
   private async ensureBridgeReady(): Promise<boolean> {
     if (this.bridge === undefined) {
       await vscode.window.showErrorMessage(
@@ -307,10 +336,21 @@ export class CaptureManager implements vscode.Disposable {
   private handleExecutionStart(
     event: vscode.TerminalShellExecutionStartEvent,
   ): void {
-    const session = this.sessions.get(event.terminal);
+    this.captureExecution(event.terminal, event.execution);
+  }
+
+  private captureExecution(
+    terminal: vscode.Terminal,
+    execution: vscode.TerminalShellExecution,
+  ): void {
+    const session = this.sessions.get(terminal);
     if (session === undefined) {
       return;
     }
+    if (this.capturedExecutions.has(execution)) {
+      return;
+    }
+    this.capturedExecutions.add(execution);
     this.clearTimeout(session);
     session.state = "capturing";
     session.activeReaders += 1;
@@ -319,11 +359,11 @@ export class CaptureManager implements vscode.Disposable {
       // VS Code only retains execution output written after read() is called.
       // Start the reader before file synchronization, UI updates, or logging so
       // short commands cannot finish before capture is attached.
-      stream = event.execution.read();
+      stream = execution.read();
     } catch (error: unknown) {
       this.handleReaderFailure(
         session,
-        event.execution.commandLine.value,
+        execution.commandLine.value,
         error,
       );
       return;
@@ -331,7 +371,7 @@ export class CaptureManager implements vscode.Disposable {
     void this.syncSession(session);
     this.updateStatusBar();
 
-    const command = event.execution.commandLine.value;
+    const command = execution.commandLine.value;
     this.appendLifecycleRecord("execution-start", session, command);
     void this.consumeExecution(session, command, stream);
   }
@@ -371,6 +411,7 @@ export class CaptureManager implements vscode.Disposable {
     command: string,
     stream: AsyncIterable<string>,
   ): Promise<void> {
+    let yieldDeadline = Date.now() + CAPTURE_EVENT_LOOP_SLICE_MS;
     try {
       for await (const chunk of stream) {
         if (this.sessions.get(session.identity.terminal) !== session) {
@@ -383,17 +424,28 @@ export class CaptureManager implements vscode.Disposable {
           terminalId: session.identity.terminalId,
           timestamp,
         };
-        this.appendChunk(this.rawOutput, { ...baseRecord, chunk });
+        if (this.logChunks) {
+          this.appendChunk(this.rawOutput, { ...baseRecord, chunk });
+        }
         const sanitized = session.stripAnsi
           ? session.ansiSanitizer.push(chunk)
           : chunk;
-        this.appendChunk(this.sanitizedOutput, { ...baseRecord, chunk: sanitized });
+        if (this.logChunks) {
+          this.appendChunk(this.sanitizedOutput, {
+            ...baseRecord,
+            chunk: sanitized,
+          });
+        }
         if (sanitized.length > 0) {
           const parsed = session.lineParser.push(sanitized);
           session.buffer.append(parsed.lines);
           session.lastOutputAt = timestamp;
           this.publishOutput(session, timestamp);
           this.scheduleSessionSync(session);
+        }
+        if (Date.now() >= yieldDeadline) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          yieldDeadline = Date.now() + CAPTURE_EVENT_LOOP_SLICE_MS;
         }
       }
     } catch (error: unknown) {
